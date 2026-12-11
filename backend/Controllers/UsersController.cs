@@ -20,17 +20,15 @@ public class UsersController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly IWebHostEnvironment _environment;
-    private readonly IConfiguration _configuration;
     private readonly ISmsService _smsService;
     private readonly ILogger<UsersController> _logger;
     private readonly EliteApp.API.Services.Security.ITokenHasher _tokenHasher;
     private readonly IMemoryCache _cache;
 
-    public UsersController(AppDbContext context, IWebHostEnvironment environment, IConfiguration configuration, ISmsService smsService, ILogger<UsersController> logger, EliteApp.API.Services.Security.ITokenHasher tokenHasher, IMemoryCache cache)
+    public UsersController(AppDbContext context, IWebHostEnvironment environment, ISmsService smsService, ILogger<UsersController> logger, EliteApp.API.Services.Security.ITokenHasher tokenHasher, IMemoryCache cache)
     {
         _context = context;
         _environment = environment;
-        _configuration = configuration;
         _smsService = smsService;
         _logger = logger;
         _tokenHasher = tokenHasher;
@@ -44,19 +42,21 @@ public class UsersController : ControllerBase
     [HttpGet("me")]
     public async Task<IActionResult> GetMe()
     {
-        var email = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (string.IsNullOrEmpty(email)) return Unauthorized();
+        if (!Guid.TryParse(User.FindFirst("id")?.Value, out var userId)) return Unauthorized();
 
-        var user = await _context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Email == email);
+        // Project directly in SQL so PasswordHash / PhoneVerificationCode never leave Postgres.
+        var user = await _context.Users
+            .AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => new
+            {
+                u.Id, u.Name, u.Email, u.Role, u.Address, u.Phone,
+                u.IsApproved, u.IsActive, u.IsPhoneVerified, u.CreatedAt
+            })
+            .FirstOrDefaultAsync();
         if (user == null) return NotFound();
 
-        // Project to a safe DTO — never expose PasswordHash, PhoneVerificationCode, or
-        // PhoneVerificationExpiry to the client, even when the token is valid.
-        return Ok(new
-        {
-            user.Id, user.Name, user.Email, user.Role, user.Address, user.Phone,
-            user.IsApproved, user.IsActive, user.IsPhoneVerified, user.CreatedAt
-        });
+        return Ok(user);
     }
 
     [HttpGet("pending-vendors")]
@@ -162,10 +162,9 @@ public class UsersController : ControllerBase
     [HttpPut("profile")]
     public async Task<IActionResult> UpdateProfile([FromBody] UpdateProfileRequest request)
     {
-        var email = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (string.IsNullOrEmpty(email)) return Unauthorized();
+        if (!Guid.TryParse(User.FindFirst("id")?.Value, out var userId)) return Unauthorized();
 
-        var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == email);
+        var user = await _context.Users.FindAsync(userId);
         if (user == null) return NotFound();
 
         // Validate lengths server-side — [StringLength] annotations do not run on SaveChanges,
@@ -209,10 +208,9 @@ public class UsersController : ControllerBase
     [EnableRateLimiting("sms-send")]
     public async Task<IActionResult> RequestPhoneVerification()
     {
-        var email = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (string.IsNullOrEmpty(email)) return Unauthorized();
+        if (!Guid.TryParse(User.FindFirst("id")?.Value, out var userId)) return Unauthorized();
 
-        var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == email);
+        var user = await _context.Users.FindAsync(userId);
         if (user == null) return NotFound();
 
         if (string.IsNullOrEmpty(user.Phone)) return BadRequest(new { message = "No phone number set" });
@@ -245,10 +243,9 @@ public class UsersController : ControllerBase
     [HttpPost("verify-phone")]
     public async Task<IActionResult> VerifyPhone([FromBody] VerifyPhoneRequest request)
     {
-        var email = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (string.IsNullOrEmpty(email)) return Unauthorized();
+        if (!Guid.TryParse(User.FindFirst("id")?.Value, out var userId)) return Unauthorized();
 
-        var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == email);
+        var user = await _context.Users.FindAsync(userId);
         if (user == null) return NotFound();
 
         // Brute-force guard: max 5 attempts per 10-minute window per user.
@@ -293,10 +290,9 @@ public class UsersController : ControllerBase
     [HttpPost("delete-self")]
     public async Task<IActionResult> DeleteSelf()
     {
-        var email = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (string.IsNullOrEmpty(email)) return Unauthorized();
+        if (!Guid.TryParse(User.FindFirst("id")?.Value, out var userId)) return Unauthorized();
 
-        var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == email);
+        var user = await _context.Users.FindAsync(userId);
         if (user == null) return NotFound();
 
         user.IsActive = false; // Soft delete for compliance

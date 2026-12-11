@@ -74,6 +74,7 @@ public class PaymentsController : ControllerBase
     /// server-side from Job.ContractAmount — the client sends only the jobId.
     /// </summary>
     [HttpPost("jobs/{jobId}/intent")]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("payment-intent")]
     public async Task<IActionResult> CreateIntent(Guid jobId)
     {
         if (!Guid.TryParse(User.FindFirstValue("id"), out var userId))
@@ -100,6 +101,7 @@ public class PaymentsController : ControllerBase
 
         // Reuse an existing open intent for this job (idempotent UX) instead of stacking intents.
         var existing = await _context.Payments
+            .AsNoTracking()
             .Where(p => p.JobId == jobId && p.Status == "RequiresPaymentConfirmation" && p.AmountCents == amountCents)
             .OrderByDescending(p => p.CreatedAt)
             .FirstOrDefaultAsync();
@@ -109,6 +111,10 @@ public class PaymentsController : ControllerBase
             if (existing != null)
             {
                 var openIntent = await _stripe.GetPaymentIntentAsync(existing.StripePaymentIntentId, HttpContext.RequestAborted);
+                if (openIntent.Status is "processing" or "succeeded")
+                {
+                    return Conflict(new { message = "A payment for this job is already processing or completed." });
+                }
                 if (openIntent.Status is "requires_payment_method" or "requires_confirmation" or "requires_action")
                 {
                     return Ok(new
@@ -128,9 +134,12 @@ public class PaymentsController : ControllerBase
                 [ExpectedAmountMetadataKey] = amountCents.ToString(),
             };
 
-            // Idempotency key keyed on (job, amount): the same job+amount can never create two intents,
-            // which neutralizes the apiClient's automatic retry logic.
-            var idempotencyKey = $"job-{jobId}-{amountCents}";
+            // Keyed on (job, amount, priorAttempts) so concurrent retries share the same intent,
+            // while a failed/canceled prior attempt allows a fresh PaymentIntent on retry.
+            var priorAttempts = await _context.Payments.CountAsync(
+                p => p.JobId == jobId && p.AmountCents == amountCents,
+                HttpContext.RequestAborted);
+            var idempotencyKey = $"job-{jobId}-{amountCents}-v{priorAttempts}";
 
             var intent = await _stripe.CreatePaymentIntentAsync(amountCents, "usd", idempotencyKey, metadata, HttpContext.RequestAborted);
 
@@ -183,6 +192,7 @@ public class PaymentsController : ControllerBase
     /// "Paid" is written only by the checkout.session.completed webhook, never by this call.
     /// </summary>
     [HttpPost("jobs/{jobId}/checkout")]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("payment-intent")]
     public async Task<IActionResult> CreateCheckout(Guid jobId)
     {
         if (!Guid.TryParse(User.FindFirstValue("id"), out var userId))
@@ -213,7 +223,10 @@ public class PaymentsController : ControllerBase
             ["jobNumber"] = job.JobNumber.ToString(),
             [ExpectedAmountMetadataKey] = amountCents.ToString(),
         };
-        var idempotencyKey = $"checkout-{jobId}-{amountCents}";
+        // 15-minute idempotency window: retries share the same open session, while an abandoned/expired
+        // session does not trap the customer for 24 hours.
+        var window = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 900;
+        var idempotencyKey = $"checkout-{jobId}-{amountCents}-{window}";
 
         try
         {
@@ -276,6 +289,7 @@ h1{font-size:20px;color:#111;margin:12px 0}p{color:#555;font-size:15px;line-heig
     /// </summary>
     [AllowAnonymous]
     [HttpPost("webhook")]
+    [RequestSizeLimit(262_144)]
     public async Task<IActionResult> Webhook()
     {
         // Read the RAW body — signature verification fails if anything reparses the stream.
@@ -337,7 +351,20 @@ h1{font-size:20px;color:#111;margin:12px 0}p{color:#555;font-size:15px;line-heig
                 if (paidJob != null)
                 {
                     paidJob.PaymentStatus = "Paid";
-                    await _context.SaveChangesAsync();
+                    try
+                    {
+                        await _context.SaveChangesAsync();
+                    }
+                    catch (DbUpdateConcurrencyException)
+                    {
+                        // Concurrent update (e.g. racing webhook or job edit): reload and settle atomically.
+                        await _context.Entry(paidJob).ReloadAsync();
+                        paidJob.PaymentStatus = "Paid";
+                        await _context.Entry(payment).ReloadAsync();
+                        payment.Status = "Succeeded";
+                        payment.PaidAt ??= DateTime.UtcNow;
+                        await _context.SaveChangesAsync();
+                    }
                     await NotifyAdminPaidAsync(paidJob, payment.AmountCents);
                     return Ok();
                 }
@@ -357,7 +384,14 @@ h1{font-size:20px;color:#111;margin:12px 0}p{color:#555;font-size:15px;line-heig
                 return Ok();
         }
 
-        await _context.SaveChangesAsync();
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            _logger.LogWarning("Concurrency conflict settling Stripe webhook {EventType} for payment {PaymentId}; ignoring stale update.", stripeEvent.Type, payment.Id);
+        }
         return Ok();
     }
 
@@ -432,6 +466,11 @@ h1{font-size:20px;color:#111;margin:12px 0}p{color:#555;font-size:15px;line-heig
         }
 
         job.PaymentStatus = "Paid";
+        if (existingPayment != null && !string.Equals(existingPayment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase))
+        {
+            existingPayment.Status = "Succeeded";
+            existingPayment.PaidAt ??= DateTime.UtcNow;
+        }
 
         // Audit row, keyed by the underlying PaymentIntent (unique).
         Payment? auditRow = null;
@@ -452,16 +491,34 @@ h1{font-size:20px;color:#111;margin:12px 0}p{color:#555;font-size:15px;line-heig
             _context.Payments.Add(auditRow);
         }
 
+        async Task SaveJobPaidWithRetryAsync()
+        {
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Concurrent job update during checkout settlement: reload and re-apply Paid.
+                await _context.Entry(job).ReloadAsync();
+                if (!string.Equals(job.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase))
+                {
+                    job.PaymentStatus = "Paid";
+                    await _context.SaveChangesAsync();
+                }
+            }
+        }
+
         try
         {
-            await _context.SaveChangesAsync();
+            await SaveJobPaidWithRetryAsync();
         }
         catch (DbUpdateException ex) when (auditRow != null && IsUniqueViolation(ex))
         {
             // The payment_intent.succeeded handler recorded this intent between the check above and
             // this save. Drop the duplicate audit row so the settlement itself still persists.
             _context.Entry(auditRow).State = EntityState.Detached;
-            await _context.SaveChangesAsync();
+            await SaveJobPaidWithRetryAsync();
         }
 
         await NotifyAdminPaidAsync(job, expectedCents);

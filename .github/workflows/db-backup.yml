@@ -14,6 +14,9 @@ env:
   # so 14 days of manual backups gives full coverage with minimal storage cost.
   BACKUP_RETENTION_DAYS: ${{ github.event.inputs.retention_days || '14' }}
 
+permissions:
+  contents: read
+
 jobs:
   backup:
     runs-on: ubuntu-24.04
@@ -24,12 +27,14 @@ jobs:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
       - name: Install PostgreSQL client
-        run: sudo apt-get install -y postgresql-client
+        run: sudo apt-get update -qq && sudo apt-get install -y postgresql-client
 
       - name: Run pg_dump via Azure Flexible Server
         env:
           PGPASSWORD: ${{ secrets.DB_PASSWORD }}
+          PGSSLMODE: require
         run: |
+          set -euo pipefail
           TIMESTAMP=$(date -u +"%Y%m%d_%H%M%S")
           BACKUP_FILE="eliteapp_backup_${TIMESTAMP}.sql.gz"
           pg_dump \
@@ -41,8 +46,9 @@ jobs:
             --format=plain \
             --verbose \
             | gzip > "$BACKUP_FILE"
-          echo "BACKUP_FILE=$BACKUP_FILE" >> $GITHUB_ENV
-          echo "Backup size: $(du -sh $BACKUP_FILE | cut -f1)"
+          test -s "$BACKUP_FILE"
+          echo "BACKUP_FILE=$BACKUP_FILE" >> "$GITHUB_ENV"
+          echo "Backup size: $(du -sh "$BACKUP_FILE" | cut -f1)"
 
       - name: Upload backup to Azure Blob Storage
         run: |
@@ -64,7 +70,8 @@ jobs:
             --container-name "db-backups" \
             --auth-mode login \
             --query "[?properties.lastModified < '$CUTOFF'].name" \
-            --output tsv | while read blob; do
+            --output tsv | while IFS= read -r blob; do
+              [ -n "$blob" ] || continue
               echo "Deleting: $blob"
               az storage blob delete \
                 --account-name "${{ secrets.BACKUP_STORAGE_ACCOUNT }}" \

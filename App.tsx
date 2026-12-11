@@ -67,16 +67,27 @@ const errorStyles = StyleSheet.create({
     msg: { fontSize: 14, color: '#7F1D1D' },
 });
 
+const appTheme = {
+    ...MD3LightTheme,
+    colors: {
+        ...MD3LightTheme.colors,
+        primary: '#6366F1',
+        primaryContainer: '#EEF2FF',
+        onPrimaryContainer: '#312E81',
+        secondary: '#0F172A',
+    },
+};
+
 export default function App() {
     return (
-        <GestureHandlerRootView style={{ flex: 1, backgroundColor: '#312E81' }}>
+        <GestureHandlerRootView style={{ flex: 1, backgroundColor: '#F8FAFC' }}>
             <StatusBar
-                barStyle="light-content"
-                backgroundColor={Platform.OS === 'android' ? '#312E81' : undefined}
+                barStyle="dark-content"
+                backgroundColor={Platform.OS === 'android' ? '#F8FAFC' : undefined}
             />
             <RootErrorBoundary>
                 <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-                    <PaperProvider theme={MD3LightTheme}>
+                    <PaperProvider theme={appTheme}>
                         <AuthProvider>
                             <JobProvider>
                                 <AppNavigator />

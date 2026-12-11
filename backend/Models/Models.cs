@@ -33,6 +33,7 @@ public class User
     public string Name { get; set; } = string.Empty;
 
     [StringLength(500)]
+    [JsonIgnore]
     public string? Address { get; set; }
 
     [StringLength(30)]
@@ -47,10 +48,13 @@ public class User
 
 
     // Vendor specific
+    [JsonIgnore]
     public bool IsApproved { get; set; } = false;
     
+    [JsonIgnore]
     public bool IsActive { get; set; } = true;
     
+    [JsonIgnore]
     public bool IsPhoneVerified { get; set; } = false;
     [JsonIgnore]
     public string? PhoneVerificationCode { get; set; }
@@ -67,6 +71,7 @@ public class User
     [JsonIgnore]
     public DateTime? PasswordChangedAt { get; set; }
 
+    [JsonIgnore]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 
@@ -137,9 +142,6 @@ public class Job
     public Job? ParentJob { get; set; }
 
     public List<Job> ChildJobs { get; set; } = new();
-
-    [Timestamp]
-    public byte[]? RowVersion { get; set; }
 
     public string? JobSuffix { get; set; }
     public string? Services { get; set; }
@@ -246,9 +248,6 @@ public class Payment
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? PaidAt { get; set; }
-
-    [Timestamp]
-    public byte[]? RowVersion { get; set; }
 }
 
 public class AdminInvite

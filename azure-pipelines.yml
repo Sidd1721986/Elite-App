@@ -104,10 +104,10 @@ variables:
 
 stages:
   - stage: BuildAndPush
-    displayName: Build image and push to GHCR
+    displayName: Build image and push to Docker Hub
     jobs:
       - job: BuildTestAndPush
-        displayName: Test, build Docker image, push to GHCR
+        displayName: Test, build Docker image, push to Docker Hub
         timeoutInMinutes: 30
         pool:
           vmImage: ubuntu-24.04
@@ -119,11 +119,11 @@ stages:
           - task: Cache@2
             displayName: Cache NuGet packages
             inputs:
-              key: 'nuget | "$(Agent.OS)" | backend/EliteApp.API.csproj'
+              key: 'nuget | "$(Agent.OS)" | backend/packages.lock.json'
               restoreKeys: |
                 nuget | "$(Agent.OS)"
               path: $(HOME)/.nuget/packages
-          - script: dotnet restore backend/EliteApp.API.csproj
+          - script: dotnet restore backend/EliteApp.API.csproj --locked-mode
             displayName: Restore dependencies
           - script: |
               # Run tests only if a test project exists alongside the API project.
@@ -142,14 +142,18 @@ stages:
               testResultsFiles: '**/testresults.trx'
           - script: |
               set -euo pipefail
-              # Push to Docker Hub (public image — no auth needed for App Service to pull)
-              echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
               IMAGE="$(DOCKERHUB_USERNAME)/eliteapp-api"
               docker build -f $(dockerfilePath) $(buildContext) \
                 -t "$IMAGE:ci-$(Build.BuildId)" \
                 -t "$IMAGE:latest"
-              docker push "$IMAGE:ci-$(Build.BuildId)"
-              docker push "$IMAGE:latest"
+              # Login and push to Docker Hub only on main/master — PR builds must NOT fail on missing secrets or overwrite :latest.
+              if [ "$(Build.SourceBranch)" = "refs/heads/main" ] || [ "$(Build.SourceBranch)" = "refs/heads/master" ]; then
+                echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+                docker push "$IMAGE:ci-$(Build.BuildId)"
+                docker push "$IMAGE:latest"
+              else
+                echo "Skipping Docker push for non-main branch: $(Build.SourceBranch)"
+              fi
               echo "##vso[task.setvariable variable=DOCKER_IMAGE;isOutput=true]$IMAGE:ci-$(Build.BuildId)"
             displayName: Build and push to Docker Hub
             env:

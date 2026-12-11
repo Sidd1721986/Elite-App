@@ -67,13 +67,15 @@ public class JobsController : ControllerBase
     /// </summary>
     private bool IsAllowedUploadUrl(string? url)
     {
-        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (string.IsNullOrWhiteSpace(url) || url.Contains(',')) return false;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
         if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
         if (!uri.Host.Equals(Request.Host.Host, StringComparison.OrdinalIgnoreCase)) return false;
-        var path = uri.AbsolutePath;
-        if (path.Contains("..")) return false;
-        return path.StartsWith("/uploads/", StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment)) return false;
+        return System.Text.RegularExpressions.Regex.IsMatch(
+            uri.AbsolutePath,
+            @"^/uploads/[0-9a-fA-F-]{36}\.(jpg|jpeg|png|webp|heic|heif|pdf)$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     // Ceiling on photo URLs stored against a single job (the Photos column is a CSV string).
@@ -146,12 +148,14 @@ public class JobsController : ControllerBase
     /// run on SaveChanges, so oversized values would otherwise surface as Postgres 22001 errors (500s).
     /// Returns null when valid, or the BadRequest to send.
     /// </summary>
-    private IActionResult? ValidateJobFieldLengths(string? description, string? address, string? otherDetails, string? contactPhone, string? contactEmail, string? dimensions = null)
+    private IActionResult? ValidateJobFieldLengths(string? description, string? address, string? otherDetails, string? contactPhone, string? contactEmail, string? dimensions = null, string? urgency = null)
     {
         if (description is { Length: > 5000 })
             return BadRequest(new { message = "Description must be 5000 characters or fewer." });
         if (address is { Length: > 500 })
             return BadRequest(new { message = "Address must be 500 characters or fewer." });
+        if (urgency is { Length: > 50 })
+            return BadRequest(new { message = "Urgency must be 50 characters or fewer." });
         if (otherDetails is { Length: > 5000 })
             return BadRequest(new { message = "Other details must be 5000 characters or fewer." });
         if (contactPhone is { Length: > 30 })
@@ -178,7 +182,6 @@ public class JobsController : ControllerBase
         return s.Equals("Assigned", StringComparison.OrdinalIgnoreCase)
             || s.Equals("Sale", StringComparison.OrdinalIgnoreCase)
             || s.Equals("FollowUp", StringComparison.OrdinalIgnoreCase)
-            || s.Equals("Follow Up", StringComparison.OrdinalIgnoreCase)
             || s.Equals("Accepted", StringComparison.OrdinalIgnoreCase)
             || s.Equals("ReachedOut", StringComparison.OrdinalIgnoreCase)
             || s.Equals("ApptSet", StringComparison.OrdinalIgnoreCase);
@@ -205,7 +208,8 @@ public class JobsController : ControllerBase
             .Include(j => j.Vendor);
 
         // Admin dashboard: include split children so one parent card can show partial assignment state.
-        if (User.IsInRole("Admin") || User.IsInRole("admin"))
+        var isAdmin = User.IsInRole("Admin") || User.IsInRole("admin");
+        if (isAdmin)
         {
             // Split query: the three-level Include otherwise multiplies rows per child (cartesian blowup).
             query = query.Include(j => j.ChildJobs).ThenInclude(c => c.Vendor).AsSplitQuery();
@@ -221,6 +225,10 @@ public class JobsController : ControllerBase
             query = query.Where(j => j.VendorId == userId);
             // Vendors should always see their assigned jobs even if they are sub-jobs
             includeSubJobs = true;
+        }
+        else if (!isAdmin)
+        {
+            return Forbid();
         }
 
         // Hide sub-jobs from main dashboard lists (Admin/Customer) unless requested
@@ -293,7 +301,7 @@ public class JobsController : ControllerBase
         }
 
         // Column limits ([StringLength] does not run on SaveChanges) — reject cleanly instead of a DB 22001 error.
-        var lengthError = ValidateJobFieldLengths(request.Description, request.Address, request.OtherDetails, request.ContactPhone, request.ContactEmail, request.Dimensions);
+        var lengthError = ValidateJobFieldLengths(request.Description, request.Address, request.OtherDetails, request.ContactPhone, request.ContactEmail, request.Dimensions, request.Urgency);
         if (lengthError != null) return lengthError;
 
         // Validate each service string: max 100 chars, alphanumeric + common punctuation only.
@@ -316,6 +324,8 @@ public class JobsController : ControllerBase
         {
             var parentJob = await _context.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.Id == request.ParentJobId);
             if (parentJob == null) return BadRequest(new { message = "Parent job not found." });
+            if (parentJob.ParentJobId != null)
+                return BadRequest(new { message = "Cannot split a job that is already a sub-job." });
 
             // IDOR guard: a non-admin may only attach a child under their OWN parent job.
             // Without this, any customer could pollute another customer's job tree by guessing a GUID.
@@ -383,8 +393,19 @@ public class JobsController : ControllerBase
             {
                 await using var tx = await _context.Database.BeginTransactionAsync();
                 await _context.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(727274)");
-                var existingKids = await _context.Jobs.CountAsync(j => j.ParentJobId == request.ParentJobId);
-                job.JobSuffix = ((char)('A' + existingKids)).ToString();
+                var existingSuffixes = await _context.Jobs
+                    .Where(j => j.ParentJobId == request.ParentJobId && j.JobSuffix != null)
+                    .Select(j => j.JobSuffix!)
+                    .ToListAsync();
+                var nextIdx = 0;
+                foreach (var s in existingSuffixes)
+                {
+                    if (s.Length == 1 && s[0] >= 'A' && s[0] <= 'Z')
+                        nextIdx = Math.Max(nextIdx, (s[0] - 'A') + 1);
+                }
+                job.JobSuffix = nextIdx < 26
+                    ? ((char)('A' + nextIdx)).ToString()
+                    : $"S{nextIdx + 1}";
                 _context.Jobs.Add(job);
                 await _context.SaveChangesAsync();
                 await tx.CommitAsync(); // releases the advisory lock for the next split
@@ -459,7 +480,7 @@ public class JobsController : ControllerBase
         if (request.ClearAssignedVendor)
         {
             if (!isAdmin)
-                return BadRequest(new { message = "Only admins can unassign the vendor." });
+                return StatusCode(403, new { message = "Only admins can unassign the vendor." });
 
             if (job.Status == "Completed" || job.Status == "Invoiced")
                 return BadRequest(new { message = $"Cannot unassign vendor for a job that is already {job.Status.ToLower()}." });
@@ -515,7 +536,7 @@ public class JobsController : ControllerBase
         if (request.Status != null)
         {
             if (!isAdmin)
-                return BadRequest(new { message = "Job status can only be changed through dedicated workflow actions." });
+                return StatusCode(403, new { message = "Job status can only be changed through dedicated workflow actions." });
             if (!KnownStatuses.Contains(request.Status))
                 return BadRequest(new { message = $"Invalid status value '{request.Status}'." });
 
@@ -524,7 +545,7 @@ public class JobsController : ControllerBase
             {
                 job.Status = request.Status;
 
-                // Sync workflow timestamps for admin stage movements
+                // Sync workflow timestamps and invoice flags for admin stage movements
                 if (request.Status.Equals("Accepted", StringComparison.OrdinalIgnoreCase) && job.AcceptedAt == null)
                 {
                     job.AcceptedAt = DateTime.UtcNow;
@@ -532,6 +553,16 @@ public class JobsController : ControllerBase
                 else if (request.Status.Equals("Assigned", StringComparison.OrdinalIgnoreCase) && job.AssignedAt == null)
                 {
                     job.AssignedAt = DateTime.UtcNow;
+                }
+                else if (request.Status.Equals("Invoiced", StringComparison.OrdinalIgnoreCase))
+                {
+                    job.IsInvoiced = true;
+                    job.InvoicedAt ??= DateTime.UtcNow;
+                }
+                else if (request.Status.Equals("Submitted", StringComparison.OrdinalIgnoreCase))
+                {
+                    job.AssignedAt = null;
+                    job.AcceptedAt = null;
                 }
 
                 _context.JobNotes.Add(new JobNote
@@ -547,7 +578,7 @@ public class JobsController : ControllerBase
         var invalidPhotos = ValidatePhotoUrls(request.Photos);
         if (invalidPhotos != null) return invalidPhotos;
 
-        var updateLengthError = ValidateJobFieldLengths(request.Description, request.Address, request.OtherDetails, request.ContactPhone, request.ContactEmail, request.Dimensions);
+        var updateLengthError = ValidateJobFieldLengths(request.Description, request.Address, request.OtherDetails, request.ContactPhone, request.ContactEmail, request.Dimensions, request.Urgency);
         if (updateLengthError != null) return updateLengthError;
 
         if (request.Description != null) job.Description = request.Description;
@@ -564,7 +595,7 @@ public class JobsController : ControllerBase
         if (request.ContractAmount.HasValue)
         {
             if (!isAdmin)
-                return BadRequest(new { message = "Only an admin can change the amount." });
+                return StatusCode(403, new { message = "Only an admin can change the amount." });
             if (string.Equals(job.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase))
                 return BadRequest(new { message = "Cannot change the amount on a job that is already paid." });
             if (request.ContractAmount.Value <= 0)
@@ -592,9 +623,12 @@ public class JobsController : ControllerBase
         if (string.IsNullOrWhiteSpace(job.ContactPhone)) missingFields.Add("Contact Phone");
         if (string.IsNullOrWhiteSpace(job.ContactEmail)) missingFields.Add("Contact Email");
         // In split-assignment flow, parent jobs can legitimately have no remaining services
-        // once all scopes are delegated to child jobs.
-        var hasChildAssignments = await _context.Jobs.AsNoTracking().AnyAsync(j => j.ParentJobId == id);
-        if (string.IsNullOrWhiteSpace(job.Services) && !hasChildAssignments) missingFields.Add("Services");
+        // once all scopes are delegated to child jobs. Short-circuit the DB query when Services is set.
+        if (string.IsNullOrWhiteSpace(job.Services)
+            && !await _context.Jobs.AsNoTracking().AnyAsync(j => j.ParentJobId == id))
+        {
+            missingFields.Add("Services");
+        }
 
         if (missingFields.Any())
         {
@@ -604,14 +638,8 @@ public class JobsController : ControllerBase
         // Do NOT set EntityState.Modified explicitly — EF Core's change tracker
         // already detects which columns changed and generates a minimal UPDATE statement.
         // Setting Modified marks every column dirty, causing unnecessary DB writes.
-        try
-        {
-            await _context.SaveChangesAsync();
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return Conflict(new { message = "Job was modified by another request. Please refresh and try again." });
-        }
+        var conflict = await TrySaveChangesAsync();
+        if (conflict != null) return conflict;
 
         // Populate navigation properties on the already-tracked entity instead of
         // issuing a second SELECT round-trip.
@@ -642,11 +670,11 @@ public class JobsController : ControllerBase
             return BadRequest(new { message = "Cannot assign vendor: Customer profile not found for this job." });
         }
 
-        // Check if contact info is complete
+        // Check if contact info is complete (prefer job-level contact fields; social-login users may lack User.Phone)
         var missingFields = new List<string>();
-        if (string.IsNullOrEmpty(job.Customer.Phone)) missingFields.Add("Phone");
-        if (string.IsNullOrEmpty(job.Address)) missingFields.Add("Address");
-        if (string.IsNullOrEmpty(job.Customer.Email)) missingFields.Add("Email");
+        if (string.IsNullOrWhiteSpace(job.ContactPhone) && string.IsNullOrWhiteSpace(job.Customer.Phone)) missingFields.Add("Phone");
+        if (string.IsNullOrWhiteSpace(job.Address)) missingFields.Add("Address");
+        if (string.IsNullOrWhiteSpace(job.ContactEmail) && string.IsNullOrWhiteSpace(job.Customer.Email)) missingFields.Add("Email");
 
         if (missingFields.Any())
         {
@@ -689,9 +717,8 @@ public class JobsController : ControllerBase
         var conflict = await TrySaveChangesAsync();
         if (conflict != null) return conflict;
 
-        // Load navigation properties on the tracked entity — avoids a second SELECT.
-        await _context.Entry(job).Reference(j => j.Customer).LoadAsync();
-        await _context.Entry(job).Reference(j => j.Vendor).LoadAsync();
+        // Customer was already Include'd above and vendor was already loaded; attach directly.
+        job.Vendor = vendor;
 
         // Best-effort notification to the assigned vendor. Never break the assignment on mail failure.
         var jobLabel = $"#{job.JobNumber}{job.JobSuffix}";
@@ -826,10 +853,18 @@ public class JobsController : ControllerBase
 
         var removedCount = assignedChildren.Count;
         var previousVendorName = assignedChildren.First().Vendor?.Name ?? "Unknown vendor";
+        var childIds = assignedChildren.Select(c => c.Id).ToList();
+
+        if (await _context.Payments.AnyAsync(p => childIds.Contains(p.JobId)))
+            return BadRequest(new { message = "Cannot unassign vendor scope when a split job has associated payments." });
+
+        var childNotes = await _context.JobNotes.Where(n => childIds.Contains(n.JobId)).ToListAsync();
+        if (childNotes.Count > 0)
+            _context.JobNotes.RemoveRange(childNotes);
 
         _context.Jobs.RemoveRange(assignedChildren);
 
-        var hasAnyRemainingAssignments = await _context.Jobs.AnyAsync(j => j.ParentJobId == id && j.VendorId != null && !assignedChildren.Select(c => c.Id).Contains(j.Id));
+        var hasAnyRemainingAssignments = await _context.Jobs.AnyAsync(j => j.ParentJobId == id && j.VendorId != null && !childIds.Contains(j.Id));
         if (!hasAnyRemainingAssignments && parent.VendorId == null)
             parent.Status = "Submitted";
         else
@@ -847,11 +882,10 @@ public class JobsController : ControllerBase
         var scopeConflict = await TrySaveChangesAsync();
         if (scopeConflict != null) return scopeConflict;
 
-        // Single round-trip instead of one Vendor query per child job.
+        // Single round-trip: loading children with Include(Vendor) auto-populates parent.ChildJobs via EF fixup.
         await _context.Jobs.Where(j => j.ParentJobId == id)
             .Include(j => j.Vendor)
             .LoadAsync();
-        await _context.Entry(parent).Collection(p => p.ChildJobs).LoadAsync();
 
         return Ok(parent);
     }
@@ -924,6 +958,7 @@ public class JobsController : ControllerBase
             .AsNoTracking()
             .Where(n => n.JobId == id)
             .OrderByDescending(n => n.CreatedAt)
+            .Take(200)
             .ToListAsync();
         return Ok(notes);
     }
@@ -946,6 +981,8 @@ public class JobsController : ControllerBase
 
         if (string.IsNullOrWhiteSpace(request.ScopeOfWork))
             return BadRequest(new { message = "Scope of work is required." });
+        if (request.ScopeOfWork.Length > 2000)
+            return BadRequest(new { message = "Scope of work must be 2000 characters or fewer." });
         if (request.ContractAmount <= 0)
             return BadRequest(new { message = "Contract amount must be greater than zero." });
         // WorkStartDate arrives in the client's local date with unspecified Kind; comparing it directly
@@ -1163,12 +1200,14 @@ public class JobsController : ControllerBase
             $"Hello,\n\nYour invoice for Order #{job.JobNumber} at {job.Address} is ready.\n\n" +
             $"Amount due: {amount}\n\nView your invoice: {job.InvoiceDocumentUrl}\n\n" +
             "Open the Elite Home Services app to pay securely.\n\nThank you,\nElite Home Services";
+        var safeAddress = System.Net.WebUtility.HtmlEncode(job.Address);
+        var safeInvoiceUrl = System.Net.WebUtility.HtmlEncode(job.InvoiceDocumentUrl);
         var htmlBody = $@"
 <div style=""font-family:sans-serif;max-width:600px;margin:auto;"">
   <h2 style=""color:#6366F1;"">Elite Home Services</h2>
-  <p>Your invoice for <strong>Order #{job.JobNumber}</strong> at {job.Address} is ready.</p>
+  <p>Your invoice for <strong>Order #{job.JobNumber}</strong> at {safeAddress} is ready.</p>
   <p style=""font-size:18px;""><strong>Amount due: {amount}</strong></p>
-  <a href=""{job.InvoiceDocumentUrl}"" style=""display:inline-block;padding:14px 28px;background:#6366F1;color:#fff;border-radius:8px;text-decoration:none;font-weight:bold;margin:16px 0;"">View Invoice</a>
+  <a href=""{safeInvoiceUrl}"" style=""display:inline-block;padding:14px 28px;background:#6366F1;color:#fff;border-radius:8px;text-decoration:none;font-weight:bold;margin:16px 0;"">View Invoice</a>
   <p style=""color:#888;font-size:13px;"">Open the Elite Home Services app to pay securely.</p>
 </div>";
 

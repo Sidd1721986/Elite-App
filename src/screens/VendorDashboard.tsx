@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useCallback, useMemo } from 'react';
 import { View, StyleSheet, RefreshControl } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
-import { Text, Card, Button, Avatar, Divider, Surface, Chip, IconButton, Menu, Snackbar, Searchbar } from 'react-native-paper';
+import { Text, Card, Button, Avatar, Divider, Surface, Chip, IconButton, Menu, Searchbar } from 'react-native-paper';
 import { MotiView } from 'moti';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useAuth } from '../context/AuthContext';
@@ -74,10 +74,8 @@ function mergedGroupStatus(parts: Job[]): string {
     return parts[0]?.status ?? JobStatus.SUBMITTED;
 }
 
-function displayRootForGroup(groupKey: string, parts: Job[], allJobs: Job[]): Job {
-    const parent = allJobs.find(j => String(j.id) === groupKey);
-    if (parent) {return parent;}
-    return parts[0];
+function displayRootForGroup(groupKey: string, parts: Job[], jobsById: Map<string, Job>): Job {
+    return jobsById.get(groupKey) ?? parts[0];
 }
 
 function mergedServicesLine(parts: Job[]): string {
@@ -105,9 +103,15 @@ const VendorDashboard: React.FC = () => {
     const navigation = useNavigation<NavigationProp>();
     const [refreshing, setRefreshing] = React.useState(false);
     const [settingsMenuVisible, setSettingsMenuVisible] = React.useState(false);
-    const [snackbarVisible, setSnackbarVisible] = React.useState(false);
-    const [snackbarMessage, setSnackbarMessage] = React.useState('');
     const [searchQuery, setSearchQuery] = React.useState('');
+
+    const jobsById = useMemo(() => {
+        const map = new Map<string, Job>();
+        for (const j of jobs) {
+            map.set(String(j.id), j);
+        }
+        return map;
+    }, [jobs]);
 
     const onRefresh = useCallback(async () => {
         setRefreshing(true);
@@ -135,10 +139,10 @@ const VendorDashboard: React.FC = () => {
         );
     }, [jobs, searchQuery]);
 
-    /** Jobs after the vendor has accepted (used for the "Active" stat). */
+    /** Jobs after the vendor has accepted (used for the "Active" KPI stat, unfiltered by search). */
     const activeJobs = useMemo(
         () =>
-            filteredJobs.filter(
+            jobs.filter(
                 j =>
                     j.status === JobStatus.ACCEPTED ||
                     j.status === JobStatus.REACHED_OUT ||
@@ -148,7 +152,7 @@ const VendorDashboard: React.FC = () => {
                     j.status === JobStatus.COMPLETED ||
                     j.status === JobStatus.INVOICE_REQUESTED,
             ),
-        [filteredJobs],
+        [jobs],
     );
 
     /**
@@ -171,7 +175,8 @@ const VendorDashboard: React.FC = () => {
                 j.status === JobStatus.SALE ||
                 j.status === JobStatus.FOLLOW_UP ||
                 j.status === JobStatus.COMPLETED ||
-                j.status === JobStatus.INVOICE_REQUESTED,
+                j.status === JobStatus.INVOICE_REQUESTED ||
+                j.status === JobStatus.INVOICED,
         );
         return [...list].sort((a, b) => {
             const pending = (x: Job) => (x.status === JobStatus.ASSIGNED ? 0 : 1);
@@ -205,9 +210,9 @@ const VendorDashboard: React.FC = () => {
         { label: 'Completed', value: completedCount.toString(), icon: 'check-decagram', color: '#10B981' },
     ], [activeJobs.length, pendingCount, completedCount]);
 
-    const renderOrderCard = useCallback(({ item: group, index }: { item: VendorJobGroup; index: number }) => {
+    const renderOrderCard = useCallback(({ item: group }: { item: VendorJobGroup }) => {
         const { parts, navigateJobId, groupKey } = group;
-        const root = displayRootForGroup(groupKey, parts, jobs);
+        const root = displayRootForGroup(groupKey, parts, jobsById);
         const status = mergedGroupStatus(parts);
         const scopeLine = mergedServicesLine(parts);
         const isMulti = parts.length > 1;
@@ -216,16 +221,11 @@ const VendorDashboard: React.FC = () => {
         const email = root.contactEmail || parts.find(p => p.contactEmail)?.contactEmail;
 
         return (
-            <MotiView
-                from={reducedMotion ? { opacity: 1, translateY: 0 } : { opacity: 0, translateY: 15 }}
-                animate={{ opacity: 1, translateY: 0 }}
-                transition={{ type: 'timing', duration: 400, delay: reducedMotion ? 0 : index * 50 }}
+            <Card
+                style={styles.orderCard}
+                elevation={0}
+                onPress={() => navigation.navigate('JobDetails', { jobId: navigateJobId })}
             >
-                <Card
-                    style={styles.orderCard}
-                    elevation={0}
-                    onPress={() => navigation.navigate('JobDetails', { jobId: navigateJobId })}
-                >
                     <Card.Content>
                         <View style={styles.orderTop}>
                             <Text variant="labelSmall" style={styles.orderId}>
@@ -304,9 +304,8 @@ const VendorDashboard: React.FC = () => {
                         </View>
                     </Card.Content>
                 </Card>
-            </MotiView>
         );
-    }, [navigation, jobs, reducedMotion]);
+    }, [navigation, jobsById]);
 
     // Built as an ELEMENT, not a component function: FlashList remounts ListHeaderComponent
     // whenever the component *type* changes, which would blow away the Searchbar's keyboard
@@ -376,10 +375,10 @@ const VendorDashboard: React.FC = () => {
                         transition={{ type: 'timing', duration: reducedMotion ? 0 : 500 }}
                         style={styles.profileInfo}
                     >
-                        <Text variant="headlineSmall" style={styles.vendorName}>{user?.name || 'QuickFix Pro'}</Text>
+                        <Text variant="headlineSmall" style={styles.vendorName}>{user?.name || 'Service Partner'}</Text>
                         <View style={styles.ratingBox}>
-                            <IconButton icon="star" iconColor="#F59E0B" size={16} style={{ margin: 0 }} />
-                            <Text variant="labelLarge" style={styles.ratingText}>4.9 (128 reviews)</Text>
+                            <IconButton icon="shield-check-outline" iconColor="#6366F1" size={16} style={{ margin: 0 }} />
+                            <Text variant="labelLarge" style={styles.ratingText}>Elite Partner</Text>
                         </View>
                     </MotiView>
                     <MotiView
@@ -445,12 +444,8 @@ const VendorDashboard: React.FC = () => {
         </View>
     ), [onRefresh]);
 
-    // Stable extraData ref — an inline array literal is a new object on every render,
-    // which defeats FlashList's memoization and re-renders every row.
-    const listExtraData = useMemo(
-        () => [isLoading, vendorGroupedFeed, refreshing, messageUnreadTotal, searchQuery],
-        [isLoading, vendorGroupedFeed, refreshing, messageUnreadTotal, searchQuery],
-    );
+    // Keep extraData minimal — data and headerElement already reconcile independently.
+    const listExtraData = isLoading;
 
     return (
         <SafeAreaView style={styles.container} edges={['top']} testID="vendor_dashboard_screen">
@@ -471,10 +466,6 @@ const VendorDashboard: React.FC = () => {
                     extraData={listExtraData}
                 />
             </View>
-
-            <Snackbar visible={snackbarVisible} onDismiss={() => setSnackbarVisible(false)} duration={3000}>
-                {snackbarMessage}
-            </Snackbar>
         </SafeAreaView>
     );
 };

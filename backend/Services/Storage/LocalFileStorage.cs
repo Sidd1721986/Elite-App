@@ -18,26 +18,37 @@ public sealed class LocalFileStorage : IFileStorage
 
     public LocalFileStorage(string rootPath)
     {
-        _root = rootPath;
+        _root = Path.GetFullPath(rootPath);
         Directory.CreateDirectory(_root);
+    }
+
+    private string ResolveSafePath(string fileName)
+    {
+        var fullPath = Path.GetFullPath(Path.Combine(_root, fileName));
+        var rootWithSep = _root.EndsWith(Path.DirectorySeparatorChar)
+            ? _root
+            : _root + Path.DirectorySeparatorChar;
+        if (!fullPath.StartsWith(rootWithSep, StringComparison.Ordinal))
+            throw new ArgumentException("Invalid file path.", nameof(fileName));
+        return fullPath;
     }
 
     public async Task SaveAsync(string fileName, Stream content, string contentType, CancellationToken ct = default)
     {
-        var path = Path.Combine(_root, fileName);
-        await using var stream = new FileStream(path, FileMode.Create);
+        var path = ResolveSafePath(fileName);
+        await using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 81920, useAsync: true);
         await content.CopyToAsync(stream, ct);
     }
 
     public Task<FileStorageEntry?> OpenReadAsync(string fileName, CancellationToken ct = default)
     {
-        var path = Path.Combine(_root, fileName);
+        var path = ResolveSafePath(fileName);
         if (!System.IO.File.Exists(path))
             return Task.FromResult<FileStorageEntry?>(null);
 
         var contentType = ExtensionContentTypes.GetValueOrDefault(
             Path.GetExtension(fileName), "application/octet-stream");
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 81920, useAsync: true);
         return Task.FromResult<FileStorageEntry?>(new FileStorageEntry(stream, contentType, stream.Length));
     }
 }

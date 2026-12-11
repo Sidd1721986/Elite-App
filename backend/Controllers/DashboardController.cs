@@ -42,15 +42,22 @@ public class DashboardController : ControllerBase
         var result = await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = CacheDuration;
+            entry.Size = 1;
 
             // Aggregate in the DB instead of materializing whole Jobs/Users tables into memory.
             var weekAgo = DateTime.UtcNow.AddDays(-7);
             var parentJobs = _context.Jobs.Where(j => j.ParentJobId == null);
 
-            // One grouped query returns only (status, count) pairs — not every job row.
+            // Single grouped scan returns status counts, revenue, and weekly volume in one round-trip.
             var statusGroups = await parentJobs
                 .GroupBy(j => j.Status)
-                .Select(g => new { Status = g.Key, Count = g.Count() })
+                .Select(g => new
+                {
+                    Status = g.Key,
+                    Count = g.Count(),
+                    Revenue = g.Sum(j => j.ContractAmount ?? 0m),
+                    ThisWeek = g.Count(j => j.CreatedAt >= weekAgo),
+                })
                 .ToListAsync();
 
             int CountOf(params string[] statuses) =>
@@ -62,12 +69,18 @@ public class DashboardController : ControllerBase
             var cancelledJobs   = CountOf("Expired");
             var activeJobs      = totalJobs - CountOf("Expired", "Completed", "Invoiced");
             var conversionRate  = totalJobs > 0 ? Math.Round((double)salesJobs / totalJobs * 100, 1) : 0;
-            var totalRevenue    = await parentJobs.Where(j => j.ContractAmount.HasValue).SumAsync(j => j.ContractAmount!.Value);
-            var jobsThisWeek    = await parentJobs.CountAsync(j => j.CreatedAt >= weekAgo);
+            var totalRevenue    = statusGroups.Sum(g => g.Revenue);
+            var jobsThisWeek    = statusGroups.Sum(g => g.ThisWeek);
 
-            var approvedVendors = await _context.Users.CountAsync(u => u.Role == "Vendor" && u.IsApproved);
-            var pendingVendors  = await _context.Users.CountAsync(u => u.Role == "Vendor" && !u.IsApproved);
-            var totalCustomers  = await _context.Users.CountAsync(u => u.Role == "Customer");
+            var userGroups = await _context.Users
+                .Where(u => u.IsActive && (u.Role == "Vendor" || u.Role == "Customer"))
+                .GroupBy(u => new { u.Role, u.IsApproved })
+                .Select(g => new { g.Key.Role, g.Key.IsApproved, Count = g.Count() })
+                .ToListAsync();
+
+            var approvedVendors = userGroups.Where(u => u.Role == "Vendor" && u.IsApproved).Sum(u => u.Count);
+            var pendingVendors  = userGroups.Where(u => u.Role == "Vendor" && !u.IsApproved).Sum(u => u.Count);
+            var totalCustomers  = userGroups.Where(u => u.Role == "Customer").Sum(u => u.Count);
 
             return (object)new
             {
@@ -98,6 +111,7 @@ public class DashboardController : ControllerBase
         var result = await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = CacheDuration;
+            entry.Size = 1;
 
             var statusOrder = new[] { "Submitted", "Assigned", "Accepted", "ReachedOut", "ApptSet", "Sale", "FollowUp", "Expired", "Completed", "InvoiceRequested", "Invoiced" };
 
@@ -127,6 +141,7 @@ public class DashboardController : ControllerBase
         var result = await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = CacheDuration;
+            entry.Size = 1;
 
             // Project only the fields used below — never materialize full User entities
             // (avoids tracking overhead and loading PasswordHash column into memory).
@@ -177,6 +192,7 @@ public class DashboardController : ControllerBase
         var activity = await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(15);
+            entry.Size = 1;
 
             var recentJobs = await _context.Jobs
                 .AsNoTracking()
@@ -200,6 +216,7 @@ public class DashboardController : ControllerBase
                 .ToListAsync();
 
             var recentUsers = await _context.Users
+                .AsNoTracking()
                 .OrderByDescending(u => u.CreatedAt)
                 .Take(10)
                 .Select(u => new
@@ -212,14 +229,14 @@ public class DashboardController : ControllerBase
                 })
                 .ToListAsync();
 
-            // Merge and sort by timestamp
-            return (object)recentJobs
-                .Select(j => new { j.type, label = $"Job #{j.jobNumber} — {j.customer} ({j.status})", j.timestamp, extra = j.services ?? j.description })
-                .Cast<object>()
-                .Concat(recentUsers.Select(u => new { type = u.type, label = $"New {u.role}: {u.name}", timestamp = u.timestamp, extra = u.role } as object))
-                .OrderByDescending(x => ((dynamic)x).timestamp)
+            // Merge and sort by timestamp without dynamic dispatch
+            var merged = recentJobs
+                .Select(j => new ActivityItem(j.type, $"Job #{j.jobNumber} — {j.customer} ({j.status})", j.timestamp, j.services ?? j.description))
+                .Concat(recentUsers.Select(u => new ActivityItem(u.type, $"New {u.role}: {u.name}", u.timestamp, u.role)))
+                .OrderByDescending(x => x.timestamp)
                 .Take(25)
                 .ToList();
+            return (object)merged;
         });
 
         return Ok(activity);
@@ -235,6 +252,7 @@ public class DashboardController : ControllerBase
         var trend = await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = CacheDuration;
+            entry.Size = 1;
 
             var sixMonthsAgo = DateTime.UtcNow.AddMonths(-6);
 
@@ -269,4 +287,6 @@ public class DashboardController : ControllerBase
 
         return Ok(trend);
     }
+
+    private sealed record ActivityItem(string type, string label, DateTime timestamp, string extra);
 }

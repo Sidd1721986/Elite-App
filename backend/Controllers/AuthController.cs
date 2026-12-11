@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using EliteApp.API.Data;
 using EliteApp.API.Models;
 using EliteApp.API.Services;
@@ -258,9 +256,16 @@ public class AuthController : ControllerBase
             return BadRequest(new { message = "All fields are required." });
 
         var email = request.Email.Trim().ToLowerInvariant();
+        var name = request.Name.Trim();
+        if (email.Length > 255)
+            return BadRequest(new { message = "Email must be 255 characters or fewer." });
+        if (name.Length is < 1 or > 255)
+            return BadRequest(new { message = "Name must be 1–255 characters." });
+
         var tokenHash = _tokenHasher.HashRaw(request.Token.Trim());
 
         var invite = await _context.AdminInvites
+            .AsNoTracking()
             .FirstOrDefaultAsync(i =>
                 i.TokenHash == tokenHash &&
                 !i.Used &&
@@ -279,11 +284,18 @@ public class AuthController : ControllerBase
         if (request.Password.Length < minLen)
             return BadRequest(new { message = $"Password must be at least {minLen} characters." });
 
+        // Atomically claim the invite so concurrent requests cannot both register from the same token.
+        var claimed = await _context.AdminInvites
+            .Where(i => i.Id == invite.Id && !i.Used)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.Used, true));
+        if (claimed == 0)
+            return BadRequest(new { message = "Invalid or expired invite link." });
+
         var user = new User
         {
             Id = Guid.NewGuid(),
             Email = email,
-            Name = request.Name.Trim(),
+            Name = name,
             Role = UserRole.Admin.ToString(),
             IsApproved = true,
             IsActive = true,
@@ -291,7 +303,6 @@ public class AuthController : ControllerBase
             CreatedAt = DateTime.UtcNow,
         };
 
-        invite.Used = true;
         _context.Users.Add(user);
         await _context.SaveChangesAsync();
 

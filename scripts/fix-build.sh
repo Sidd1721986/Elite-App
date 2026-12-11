@@ -1,8 +1,9 @@
 #!/bin/bash
 # Script to resolve complex build failures by purging native caches and ensuring dependencies
+set -euo pipefail
 
-PROJECT_DIR="/Users/siddharthsengar/Desktop/multi-user-auth-app"
-cd $PROJECT_DIR
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$PROJECT_DIR"
 
 echo "🌪️  Initiating Nuclear Clean..."
 

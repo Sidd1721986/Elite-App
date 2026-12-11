@@ -89,7 +89,7 @@ builder.Services.Configure<BrotliCompressionProviderOptions>(options =>
     options.Level = System.IO.Compression.CompressionLevel.Fastest);
 builder.Services.Configure<GzipCompressionProviderOptions>(options =>
     options.Level = System.IO.Compression.CompressionLevel.Fastest);
-builder.Services.AddMemoryCache();
+builder.Services.AddMemoryCache(options => options.SizeLimit = 10_000);
 
 // Services
 builder.Services.AddSingleton<IEmailSender>(sp =>
@@ -158,8 +158,14 @@ builder.Services.AddScoped<EliteApp.API.Services.Stripe.IStripeService, EliteApp
 builder.Services.AddSingleton<ISmsService>(sp =>
 {
     var cfg    = sp.GetRequiredService<IConfiguration>();
-    var hasCreds = !string.IsNullOrWhiteSpace(cfg["Sms:Twilio:AccountSid"])
-                && !string.IsNullOrWhiteSpace(cfg["Sms:Twilio:AuthToken"]);
+    var accountSid = cfg["Sms:Twilio:AccountSid"]?.Trim();
+    var authToken  = cfg["Sms:Twilio:AuthToken"]?.Trim();
+    var hasCreds = !string.IsNullOrWhiteSpace(accountSid)
+                && !string.IsNullOrWhiteSpace(authToken)
+                && !accountSid.StartsWith("SET_VIA_", StringComparison.OrdinalIgnoreCase)
+                && !accountSid.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase)
+                && !authToken.StartsWith("SET_VIA_", StringComparison.OrdinalIgnoreCase)
+                && !authToken.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase);
 
     if (hasCreds)
     {
@@ -289,6 +295,21 @@ builder.Services.AddRateLimiter(options =>
             QueueLimit = 0
         });
     });
+    // Payment creation: 20 per user per hour prevents Stripe API abuse.
+    options.AddPolicy("payment-intent", httpContext =>
+    {
+        var userId = httpContext.User?.FindFirst("id")?.Value
+                     ?? httpContext.Connection.RemoteIpAddress?.ToString()
+                     ?? "anon";
+        return RateLimitPartition.GetSlidingWindowLimiter(userId, _ => new SlidingWindowRateLimiterOptions
+        {
+            PermitLimit = 20,
+            Window = TimeSpan.FromHours(1),
+            SegmentsPerWindow = 4,
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0
+        });
+    });
 });
 
 if (!builder.Environment.IsDevelopment())
@@ -296,6 +317,7 @@ if (!builder.Environment.IsDevelopment())
     builder.Services.Configure<ForwardedHeadersOptions>(options =>
     {
         options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+        options.ForwardLimit = 1;
         options.KnownIPNetworks.Clear();
         options.KnownProxies.Clear();
     });
@@ -325,7 +347,7 @@ builder.Services.AddHealthChecks()
     .AddNpgSql(connectionString!, name: "Postgres")
     .AddCheck("Memory", () =>
     {
-        var used = Process.GetCurrentProcess().WorkingSet64 / 1024 / 1024;
+        var used = Environment.WorkingSet / 1024 / 1024;
         return used < 1024 ? HealthCheckResult.Healthy() : HealthCheckResult.Degraded();
     });
 
@@ -440,6 +462,7 @@ builder.Services.AddAuthentication(options =>
                 var snapshot = await cache.GetOrCreateAsync($"user-active:{uid}", async entry =>
                 {
                     entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(60);
+                    entry.Size = 1;
                     var db = context.HttpContext.RequestServices
                         .GetRequiredService<EliteApp.API.Data.AppDbContext>();
                     return await db.Users
@@ -508,6 +531,12 @@ if (!app.Environment.IsDevelopment())
 app.Use(async (context, next) =>
 {
     try { await next(); }
+    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+    {
+        // Client disconnected — not an application error.
+        if (!context.Response.HasStarted)
+            context.Response.StatusCode = 499;
+    }
     catch (Exception ex)
     {
         var traceId = Activity.Current?.Id ?? context.TraceIdentifier;
@@ -538,8 +567,12 @@ if (app.Environment.IsProduction() &&
 // Correlation ID middleware — stamps every request with a unique ID for cross-service tracing.
 app.Use(async (context, next) =>
 {
-    var correlationId = context.Request.Headers["X-Correlation-ID"].FirstOrDefault()
-                        ?? Guid.NewGuid().ToString();
+    var raw = context.Request.Headers["X-Correlation-ID"].FirstOrDefault();
+    var correlationId = !string.IsNullOrWhiteSpace(raw)
+        && raw.Length <= 64
+        && raw.All(c => char.IsAsciiLetterOrDigit(c) || c == '-' || c == '_')
+        ? raw
+        : Guid.NewGuid().ToString();
     context.Items["CorrelationId"] = correlationId;
     context.Response.Headers["X-Correlation-ID"] = correlationId;
     using (Serilog.Context.LogContext.PushProperty("CorrelationId", correlationId))
@@ -571,7 +604,7 @@ app.Use(async (context, next) =>
     context.Response.Headers.Append("X-Frame-Options", "DENY");
     context.Response.Headers.Append("X-XSS-Protection", "1; mode=block"); // Extra safety
     context.Response.Headers.Append("Referrer-Policy", "no-referrer");
-    context.Response.Headers.Append("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none';"); // Hardened CSP
+    context.Response.Headers.Append("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none';"); // Hardened CSP (allows inline styles on Legal/Payment/Invite HTML pages)
     
     if (app.Environment.IsProduction())
         context.Response.Headers.Append("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");

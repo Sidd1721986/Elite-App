@@ -16,7 +16,8 @@ namespace EliteApp.API.Controllers
         [HttpGet]
         public IActionResult Download()
         {
-            string userAgent = Request.Headers["User-Agent"].ToString().ToLower();
+            string rawUserAgent = Request.Headers["User-Agent"].ToString();
+            string userAgent = rawUserAgent.ToLowerInvariant();
             
             // Store URLs use the live App Store Connect app id and the Android bundle id.
             string iOSStoreUrl     = "https://apps.apple.com/app/id6779766867";
@@ -35,7 +36,9 @@ namespace EliteApp.API.Controllers
                 return Redirect(androidStoreUrl);
             }
 
-            _logger.LogWarning("Unknown device (User-Agent: {UserAgent}). Redirecting to fallback.", userAgent);
+            var safeUa = rawUserAgent.Length > 200 ? rawUserAgent[..200] : rawUserAgent;
+            safeUa = safeUa.Replace('\r', ' ').Replace('\n', ' ');
+            _logger.LogWarning("Unknown device (User-Agent: {UserAgent}). Redirecting to fallback.", safeUa);
             return Redirect(fallbackUrl);
         }
     }

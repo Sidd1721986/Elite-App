@@ -215,20 +215,35 @@ public class MessagesController : ControllerBase
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
-        // Mark incoming unread messages in one DB-side update.
-        await _context.Messages
-            .Where(m => m.SenderId == otherUserId && m.ReceiverId == currentUserId && !m.IsRead)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(m => m.IsRead, true));
+        // Mark incoming unread messages in one DB-side update when loading the latest page.
+        if (page == 1)
+        {
+            await _context.Messages
+                .Where(m => m.SenderId == otherUserId && m.ReceiverId == currentUserId && !m.IsRead)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(m => m.IsRead, true));
+        }
 
-        // Fetch newest page first (DESC), then reverse in memory for chronological display.
-        var messages = await _context.Messages
+        // Fetch newest page via two indexed top-N scans (sent + received) instead of an OR predicate
+        // so Postgres uses IX_Messages_SenderId_ReceiverId_Timestamp backward index scans directly.
+        var fetchLimit = page * pageSize;
+        var sent = await _context.Messages
             .AsNoTracking()
-            .Where(m => (m.SenderId == currentUserId && m.ReceiverId == otherUserId) ||
-                        (m.SenderId == otherUserId && m.ReceiverId == currentUserId))
+            .Where(m => m.SenderId == currentUserId && m.ReceiverId == otherUserId)
+            .OrderByDescending(m => m.Timestamp)
+            .Take(fetchLimit)
+            .ToListAsync();
+        var received = await _context.Messages
+            .AsNoTracking()
+            .Where(m => m.SenderId == otherUserId && m.ReceiverId == currentUserId)
+            .OrderByDescending(m => m.Timestamp)
+            .Take(fetchLimit)
+            .ToListAsync();
+
+        var messages = sent.Concat(received)
             .OrderByDescending(m => m.Timestamp)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .ToListAsync();
+            .ToList();
 
         messages.Reverse(); // oldest → newest for the UI
         return Ok(messages);

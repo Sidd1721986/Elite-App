@@ -7,9 +7,10 @@ module.exports = function (api) {
     return {
         presets: ['@react-native/babel-preset'],
         plugins: [
+            // Tree-shake react-native-paper and strip console.* calls in production builds
+            ...(isProduction ? ['react-native-paper/babel', 'transform-remove-console'] : []),
+            // Reanimated plugin MUST be listed last
             'react-native-reanimated/plugin',
-            // Strip all console.* calls from production/release builds
-            ...(isProduction ? ['transform-remove-console'] : []),
         ],
     };
 };

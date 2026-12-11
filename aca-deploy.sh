@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 # Usage: ./aca-deploy.sh [test|prod]
 ENV=${1:-test}
@@ -20,12 +21,12 @@ echo "🚀 Starting Deployment to Azure Container Apps [$ENV_LOWER]..."
 # In a real pipeline, this would come from a secure variable.
 DB_HOST=$(az postgres flexible-server show --name $DB_SERVER_NAME --resource-group $RG_NAME --query "fullyQualifiedDomainName" -o tsv)
 DB_USER="eliteadmin"
-if [ -z "$AZURE_DB_PASSWORD" ]; then
+if [ -z "${AZURE_DB_PASSWORD:-}" ]; then
     read -rs -p "Enter the DB password (for $DB_USER): " AZURE_DB_PASSWORD
     echo ""
 fi
 
-CONN_STRING="Host=$DB_HOST;Port=5432;Database=elite_db;Username=$DB_USER;Password=$AZURE_DB_PASSWORD;SslMode=Require;Trust Server Certificate=true"
+CONN_STRING="Host=$DB_HOST;Port=5432;Database=elite_db;Username=$DB_USER;Password=$AZURE_DB_PASSWORD;SslMode=VerifyFull"
 
 # 2. Build and Push Image (using Azure Cloud Build)
 echo "🔨 Building Docker Image in the cloud (ACR Build)..."
@@ -38,20 +39,20 @@ az acr build --registry $ACR_NAME --image $IMAGE_NAME ./backend
 # 3. Update Container App
 echo "🆙 Updating Container App with new image and environment variables..."
 
-# SECURITY: Ensure secrets are provided via environment variables or a secure .env.secrets file
-# DO NOT hardcode secrets in this script.
-if [ -z "$JWT_KEY" ] || [ -z "$PASSWORD_PEPPER" ]; then
-    echo "⚠️  Warning: JWT_KEY or PASSWORD_PEPPER are not set in the environment."
-    echo "Using default/demo values. FOR PRODUCTION, set these in your terminal or .env.aca.prod."
-    JWT_KEY=${JWT_KEY:-"supersecretsupersecretsupersecret123!"}
-    PASSWORD_PEPPER=${PASSWORD_PEPPER:-"EliteAppSecurePepper2026!#"}
+# SECURITY: Require secrets via environment variables — never fall back to hardcoded defaults.
+if [ -z "${JWT_KEY:-}" ] || [ -z "${PASSWORD_PEPPER:-}" ]; then
+    echo "❌ JWT_KEY and PASSWORD_PEPPER must be set in the environment before deploying."
+    exit 1
 fi
 
 # Get the FQDN for the AllowedHosts check
 APP_FQDN=$(az containerapp show --name $ACA_APP_NAME --resource-group $RG_NAME --query "properties.configuration.ingress.fqdn" -o tsv)
 
-# For production, replace * with your specific frontend domain (e.g. mobileapp.elite.com)
-CORS_ORIGINS=${CORS_ORIGINS:-"*"}
+# Require explicit CORS_ORIGINS in production
+if [ -z "${CORS_ORIGINS:-}" ]; then
+    echo "❌ CORS_ORIGINS must be set (semicolon-separated HTTPS origins)."
+    exit 1
+fi
 
 # Note: We set secrets first, then reference them in env vars
 echo "🔐 Syncing secrets to Key Vault and Container App..."
@@ -84,10 +85,10 @@ az containerapp update \
         "ASPNETCORE_ENVIRONMENT=Production" \
         "AllowedHosts=$APP_FQDN" \
         "Cors__AllowedOrigins=$CORS_ORIGINS" \
-        "ApplicationInsights__InstrumentationKey=$AI_INSTRUMENTATION_KEY" \
+        "ApplicationInsights__InstrumentationKey=${AI_INSTRUMENTATION_KEY:-}" \
         "Email__FromAddress=no-reply@eliteapp.com" \
         "DEPLOY_TIMESTAMP=$(date +%s)"
 
 echo "✅ Deployment Complete!"
-echo "🔗 Your API is available at: https://$(az containerapp show --name $ACA_APP_NAME --resource-group $RG_NAME --query 'properties.configuration.ingress.fqdn' -o tsv)"
+echo "🔗 Your API is available at: https://${APP_FQDN}"
 echo "💡 Tip: The app will now scale to zero when idle. The first request might take a few seconds to wake it up."

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { View, StyleSheet, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
 import { Text, TextInput, Button, Snackbar } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -13,7 +13,8 @@ type NavProps = StackNavigationProp<RootStackParamList>;
 export default function AdminRegisterScreen() {
     const navigation = useNavigation<NavProps>();
     const route = useRoute<RouteProps>();
-    const { token, email } = route.params;
+    const token = route.params?.token ?? '';
+    const email = route.params?.email ?? '';
 
     const [name, setName] = useState('');
     const [password, setPassword] = useState('');
@@ -21,8 +22,21 @@ export default function AdminRegisterScreen() {
     const [showPassword, setShowPassword] = useState(false);
     const [loading, setLoading] = useState(false);
     const [snack, setSnack] = useState<{ message: string; error: boolean } | null>(null);
+    const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (navTimerRef.current) {
+                clearTimeout(navTimerRef.current);
+            }
+        };
+    }, []);
 
     const handleRegister = async () => {
+        if (!token || !email) {
+            setSnack({ message: 'Invalid or incomplete invite link.', error: true });
+            return;
+        }
         if (!name.trim()) {
             setSnack({ message: 'Please enter your full name.', error: true });
             return;
@@ -45,7 +59,7 @@ export default function AdminRegisterScreen() {
                 password,
             });
             setSnack({ message: 'Account created! You can now log in.', error: false });
-            setTimeout(() => {
+            navTimerRef.current = setTimeout(() => {
                 navigation.reset({ index: 0, routes: [{ name: 'Login', params: { initialRole: 'Admin' as any } }] });
             }, 1500);
         } catch (err: any) {

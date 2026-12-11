@@ -2,14 +2,14 @@ import * as React from 'react';
 import { useMemo, memo, useCallback } from 'react';
 import { View, StyleSheet, Alert } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
-import { Text, Card, Button, Avatar, IconButton, Searchbar, Surface, Snackbar, Chip, Checkbox, Divider, TextInput } from 'react-native-paper';
-import { ScrollView, TouchableOpacity, Platform } from 'react-native';
+import { Text, Card, Button, Avatar, IconButton, Searchbar, Surface, Snackbar, Chip, Checkbox, Divider } from 'react-native-paper';
+import { TouchableOpacity } from 'react-native';
 import FastImage from 'react-native-fast-image';
 import { useAuth } from '../context/AuthContext';
 import { useJobs } from '../context/JobContext';
 import { RouteProp, useRoute, useNavigation, useFocusEffect } from '@react-navigation/native';
 import { RootStackParamList, User, Job } from '../types/types';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { jobService } from '../services/jobService';
 import { normalizeJob } from '../utils/normalization';
 
@@ -115,11 +115,10 @@ const VendorItem = memo(({ item, onAssign, isLoading, assignedData }: { item: Us
                     </View>
                 )}
 
-                {/* ── Bottom row: rating · action button ── */}
+                {/* ── Bottom row: status · action button ── */}
                 <View style={styles.vcBottomRow}>
                     <View style={styles.vcRatingRow}>
-                        <Text style={styles.vcStar}>★</Text>
-                        <Text style={styles.vcRatingText}>4.9 · Verified Partner</Text>
+                        <Text style={styles.vcRatingText}>Verified Partner</Text>
                     </View>
 
                     {!isAssigned && (
@@ -165,6 +164,7 @@ function AssignmentPhotoThumbnails({ urls }: { urls?: string[] | null }) {
 const AssignVendorScreen: React.FC = () => {
     const route = useRoute<AssignVendorRouteProp>();
     const navigation = useNavigation();
+    const insets = useSafeAreaInsets();
     const jobId = route.params?.jobId;
     const reassignMode = route.params?.reassignMode === true;
     const { getApprovedVendors } = useAuth();
@@ -231,13 +231,16 @@ const AssignVendorScreen: React.FC = () => {
         useCallback(() => {
             let cancelled = false;
             (async () => {
-                await refreshJobs();
-                if (!jobId || cancelled) {return;}
-                try {
-                    const raw = await jobService.getJobById(jobId);
-                    if (!cancelled) {setRemoteJob(normalizeJob(raw));}
-                } catch {
-                    if (!cancelled) {setRemoteJob(null);}
+                if (!jobId) {
+                    await refreshJobs();
+                    return;
+                }
+                const [, raw] = await Promise.all([
+                    refreshJobs(),
+                    jobService.getJobById(jobId).catch(() => null),
+                ]);
+                if (!cancelled) {
+                    setRemoteJob(raw ? normalizeJob(raw) : null);
                 }
             })();
             return () => {
@@ -555,17 +558,17 @@ const AssignVendorScreen: React.FC = () => {
         }
     }, [jobId, finalizeAssignment, navigation, hasRemainingTargetWork]);
 
-    const toggleItem = (id: string) => {
+    const toggleItem = useCallback((id: string) => {
         setSelectedItemIds(prev =>
             prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]
         );
-    };
+    }, []);
 
-    const togglePhoto = (url: string) => {
+    const togglePhoto = useCallback((url: string) => {
         setSelectedPhotoUrls(prev =>
             prev.includes(url) ? prev.filter(u => u !== url) : [...prev, url]
         );
-    };
+    }, []);
 
     React.useEffect(() => {
         return () => {
@@ -575,7 +578,7 @@ const AssignVendorScreen: React.FC = () => {
         };
     }, []);
 
-    const renderHeaderContent = useCallback(() => (
+    const renderHeaderElement = useMemo(() => (
         <View>
             {showExistingAssignmentsPanel && (
                 <Surface style={styles.existingAssignmentsPanel} elevation={2}>
@@ -958,6 +961,35 @@ const AssignVendorScreen: React.FC = () => {
         assignedServicesFromSplits,
     ]);
 
+    const keyExtractor = useCallback((item: User) => item.id!, []);
+
+    const renderVendorItem = useCallback(
+        ({ item }: { item: User }) => (
+            <VendorItem
+                item={item}
+                onAssign={handleAssign}
+                isLoading={isLoading}
+                assignedData={activeAssignmentsByVendor[item.id!]}
+            />
+        ),
+        [handleAssign, isLoading, activeAssignmentsByVendor],
+    );
+
+    const listExtraData = useMemo(
+        () => [activeAssignmentsByVendor, isLoading],
+        [activeAssignmentsByVendor, isLoading],
+    );
+
+    const listEmptyElement = useMemo(
+        () => (
+            <View style={styles.emptyBox}>
+                <IconButton icon="account-search-outline" size={48} iconColor="#E2E8F0" />
+                <Text variant="bodyLarge" style={styles.emptyText}>No verified vendors found.</Text>
+            </View>
+        ),
+        [],
+    );
+
     if (!jobId) {
         return (
             <SafeAreaView style={styles.container} edges={['top']}>
@@ -988,39 +1020,17 @@ const AssignVendorScreen: React.FC = () => {
 
             <AnyFlashList
                 data={filteredVendors}
-                keyExtractor={(item: any) => item.id!}
+                keyExtractor={keyExtractor}
                 contentContainerStyle={styles.listContent}
                 estimatedItemSize={120}
-                ListHeaderComponent={renderHeaderContent}
-                renderItem={({ item }: any) => (
-                    <VendorItem
-                        item={item}
-                        onAssign={handleAssign}
-                        isLoading={isLoading}
-                        assignedData={activeAssignmentsByVendor[item.id!]}
-                    />
-                )}
-                extraData={[
-                    activeAssignmentsByVendor,
-                    isLoading,
-                    selectedItemIds,
-                    selectedPhotoUrls,
-                    searchQuery,
-                    assignedVendorGroups,
-                    splitAssignments,
-                    showExistingAssignmentsPanel,
-                    sessionOnlyVendorIds,
-                ]}
-                ListEmptyComponent={() => (
-                    <View style={styles.emptyBox}>
-                        <IconButton icon="account-search-outline" size={48} iconColor="#E2E8F0" />
-                        <Text variant="bodyLarge" style={styles.emptyText}>No verified vendors found.</Text>
-                    </View>
-                )}
+                ListHeaderComponent={renderHeaderElement}
+                renderItem={renderVendorItem}
+                extraData={listExtraData}
+                ListEmptyComponent={listEmptyElement}
             />
 
             {/* Sticky Footer for Final Action */}
-            <Surface style={styles.footer} elevation={4}>
+            <Surface style={[styles.footer, { paddingBottom: Math.max(16, insets.bottom + 8) }]} elevation={4}>
                 {/* Vendor-visibility notice */}
                 <View style={styles.vendorGateNotice}>
                     <IconButton icon="eye-off-outline" size={14} iconColor="#7C3AED" style={{ margin: 0, padding: 0, marginRight: 4 }} />
@@ -1562,11 +1572,6 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
     },
-    assignBtn: {
-        borderRadius: 8,
-        marginLeft: 8,
-        minWidth: 70,
-    },
     emptyBox: {
         alignItems: 'center',
         justifyContent: 'center',
@@ -1579,14 +1584,6 @@ const styles = StyleSheet.create({
         borderRadius: 12,
         backgroundColor: '#1E293B',
     },
-    currentChip: {
-        backgroundColor: '#EEF2FF',
-    },
-    currentChipText: {
-        color: '#6366F1',
-        fontSize: 10,
-        fontWeight: 'bold' as const,
-    },
     footer: {
         position: 'absolute',
         bottom: 0,
@@ -1597,7 +1594,7 @@ const styles = StyleSheet.create({
         borderTopColor: '#E2E8F0',
         paddingHorizontal: 20,
         paddingTop: 10,
-        paddingBottom: Platform.OS === 'ios' ? 34 : 16, // SafeArea padding
+        paddingBottom: 16,
     },
     vendorGateNotice: {
         flexDirection: 'row',

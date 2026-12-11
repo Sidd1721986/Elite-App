@@ -9,6 +9,9 @@ name: Android Build & Play Store
 on:
   workflow_dispatch:  # Manual only — run from GitHub Actions tab
 
+permissions:
+  contents: read
+
 jobs:
   build-android:
     runs-on: ubuntu-24.04
@@ -28,13 +31,15 @@ jobs:
           java-version: '17'
 
       - name: Install JS dependencies
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --legacy-peer-deps && npx patch-package
 
       - name: Generate env.ts with production API URL
         run: |
           mkdir -p src/config
           cat > src/config/env.ts <<EOF
           export const PRODUCTION_API_BASE_URL = '${{ secrets.PROD_API_URL }}';
+          export const SENTRY_DSN = '${{ secrets.SENTRY_DSN }}';
+          export const GOOGLE_PLACES_API_KEY = '${{ secrets.GOOGLE_PLACES_API_KEY }}';
           EOF
 
       - name: Cache Gradle
@@ -61,7 +66,7 @@ jobs:
       - name: Build release AAB
         working-directory: android
         env:
-          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_BUILDID: ${{ github.run_number }}
           VERSION_NAME: "1.${{ github.run_number }}"
         run: ./gradlew bundleRelease --no-daemon
 

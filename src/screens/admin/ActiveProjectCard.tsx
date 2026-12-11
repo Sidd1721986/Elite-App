@@ -6,21 +6,18 @@ import { StatusPipeline, VENDOR_PIPELINE, getPipelineIndex } from './StatusPipel
 
 interface ActiveProjectCardProps {
     job: Job;
-    allJobs: Job[];
+    parentJob?: Job | null;
     onPress: (jobId: string) => void;
     onReassign: (rootJobId: string) => void;
 }
 
 export const ActiveProjectCard: React.FC<ActiveProjectCardProps> = React.memo(({
     job,
-    allJobs,
+    parentJob = null,
     onPress,
     onReassign,
 }) => {
     const isChildJob = Boolean(job.parentJobId);
-    const parentJob = isChildJob
-        ? allJobs.find(j => String(j.id) === String(job.parentJobId))
-        : null;
 
     const displayAddress  = parentJob?.address  ?? job.address;
     const displayCustomer = parentJob?.customer ?? job.customer;

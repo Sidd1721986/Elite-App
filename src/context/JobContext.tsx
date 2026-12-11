@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { createContext, useState, useContext, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Job, JobStatus, User } from '../types/types';
+import { Job, JobStatus } from '../types/types';
 import { jobService } from '../services/jobService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { InteractionManager } from 'react-native';
@@ -19,6 +19,7 @@ const jobsSignature = (list: Job[]): string =>
             [
                 j?.id,
                 j?.status,
+                j?.urgency ?? '',
                 (j as any)?.updatedAt ?? '',
                 j?.vendorId ?? '',
                 j?.paymentStatus ?? '',
@@ -28,6 +29,9 @@ const jobsSignature = (list: Job[]): string =>
                 j?.invoicedAt ?? '',
                 j?.invoiceDocumentUrl ?? '',
                 j?.description?.length ?? 0,
+                j?.otherDetails?.length ?? 0,
+                j?.contactPhone ?? '',
+                j?.contactEmail ?? '',
                 j?.address?.length ?? 0,
                 j?.photos?.length ?? 0,
                 j?.completedPhotos?.length ?? 0,
@@ -36,6 +40,11 @@ const jobsSignature = (list: Job[]): string =>
                 j?.items?.length ?? 0,
                 j?.items?.filter(i => i?.isAssigned).length ?? 0,
                 j?.childJobs?.length ?? 0,
+                j?.childJobs?.map(c => `${c?.id}:${c?.status}:${c?.vendorId ?? ''}`).join(',') ?? '',
+                j?.contractAmount ?? '',
+                j?.scheduledDate ?? '',
+                j?.jobNumber ?? '',
+                j?.jobSuffix ?? '',
                 j?.dimensions ?? '',
             ].join(':'),
         )
@@ -108,6 +117,9 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const loadJobs = useCallback(async (isRefreshing = false) => {
         if (!user) {
+            setJobs([]);
+            setError(null);
+            lastSavedSignature.current = null;
             setIsLoading(false);
             return;
         }
@@ -177,7 +189,7 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 if (isMounted.current) {
                     const errorMsg = err instanceof Error ? err.message : String(err);
                     if (__DEV__ && !errorMsg.includes('401') && !errorMsg.toLowerCase().includes('unauthorized')) {
-                        console.error('Error loading jobs:', err);
+                        if (__DEV__) {console.error('Error loading jobs:', err);}
                     }
                     // Surface the failure — without this the error banner never shows and a
                     // down API looks like an empty "No jobs" dashboard.
@@ -192,14 +204,9 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
         };
 
-        // Priority 2: Fetch from API after animations complete (avoid jank).
-        // The returned promise must stay pending until the data actually lands — resolving as
-        // soon as the fetch was *scheduled* made pull-to-refresh hide its spinner too early.
-        await new Promise<void>(resolveLoad => {
-            InteractionManager.runAfterInteractions(() => {
-                void fetchRemote().finally(resolveLoad);
-            });
-        });
+        // Priority 2: Fetch fresh jobs immediately (do not wait on InteractionManager,
+        // which can stall behind looping skeleton/transition animations on cold start).
+        await fetchRemote();
     }, [user?.id]);
 
     useEffect(() => {
@@ -294,19 +301,13 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const isSelectingAllServices = originalServices.length === 0 ||
             (selectedServices.length > 0 && originalServices.every(s => selectedServices.includes(s)));
 
-        const isFullReassign = isSelectingAllItems && isSelectingAllServices && originalJob.vendorId !== undefined;
+        const isFullReassign = isSelectingAllItems && isSelectingAllServices && Boolean(originalJob.vendorId);
 
         try {
             if (isFullReassign) {
-                // 1. Just swap the vendor on the EXISTING job.
-                // Use PartiallyAssigned so the new vendor does NOT see it yet — only
-                // when the admin clicks "Mark Fully Assigned" does it flip to Assigned.
-                const updatedJob = await jobService.updateJob(jobId, {
-                    vendorId: vendorId,
-                    status: JobStatus.PARTIALLY_ASSIGNED,
-                    description: manualDescription || originalJob.description,
-                    services: selectedServices.length > 0 ? selectedServices : originalJob.services,
-                });
+                // Swap the vendor on the existing job via the dedicated assign endpoint
+                // (PUT /api/jobs/{id} does not accept vendorId or PartiallyAssigned).
+                const updatedJob = await jobService.assignVendor(jobId, vendorId);
                 const normalized = normalizeJob(updatedJob);
                 setJobs(prevJobs => prevJobs.map(j => j.id === jobId ? normalized : j));
                 setError(null);
@@ -318,9 +319,11 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const assignedItems = originalItems.filter(item => selectedItemIds.includes(item.id));
 
             const subJobData = {
-                ...originalJob,
-                id: undefined,
-                jobNumber: undefined,
+                address: originalJob.address,
+                urgency: originalJob.urgency,
+                otherDetails: originalJob.otherDetails,
+                contactPhone: originalJob.contactPhone,
+                contactEmail: originalJob.contactEmail,
                 vendorId: vendorId,
                 status: JobStatus.PARTIALLY_ASSIGNED,
                 services: selectedServices.length > 0 ? selectedServices : (isSelectingAllServices ? originalServices : []),
@@ -329,8 +332,6 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 dimensions: originalJob.dimensions,
                 parentJobId: jobId,
                 customerId: originalJob.customerId,
-                createdAt: new Date().toISOString(),
-                notes: [],
             };
 
             const newJob = await jobService.createJob(subJobData);
@@ -411,7 +412,7 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
                 // Fallback: backend doesn't have the finalize endpoint yet.
                 // Promote staging children individually then update the parent.
-                const stagingChildren = jobs.filter(
+                const stagingChildren = jobsRef.current.filter(
                     j =>
                         j.parentJobId != null &&
                         String(j.parentJobId) === String(jobId) &&
@@ -426,11 +427,7 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     ),
                 );
 
-                const parentUpdate =
-                    currentJob.status === JobStatus.PARTIALLY_ASSIGNED
-                        ? { status: JobStatus.ASSIGNED }
-                        : { status: JobStatus.ASSIGNED };
-                const updatedParent = await jobService.updateJob(jobId, parentUpdate);
+                const updatedParent = await jobService.updateJob(jobId, { status: JobStatus.ASSIGNED });
                 normalizedParent = normalizeJob(updatedParent);
             }
 
@@ -447,7 +444,7 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setError(err instanceof Error ? err.message : 'Failed to finalize assignment');
             throw err;
         }
-    }, [jobsMap, jobs]);
+    }, [jobsMap]);
 
     const unassignVendor = useCallback(async (jobId: string) => {
         const previous = jobsMap.get(jobId);
@@ -470,7 +467,7 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, [jobsMap]);
 
     const unassignVendorScope = useCallback(async (parentJobId: string, vendorId: string) => {
-        const snapshot = [...jobs];
+        const snapshot = [...jobsRef.current];
         const childIdsToRemove = snapshot
             .filter(j => j.parentJobId === parentJobId && j.vendorId === vendorId)
             .map(j => j.id);
@@ -497,7 +494,7 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setError(err instanceof Error ? err.message : 'Failed to unassign vendor scope');
             throw err;
         }
-    }, [jobs]);
+    }, []);
 
     const acceptJob = useCallback((jobId: string) =>
         mutateJob(jobId, () => jobService.acceptJob(jobId), 'Failed to accept job')
@@ -557,8 +554,10 @@ export const JobProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             // Signature comparison instead of stringifying the whole list on every change.
             const signature = jobsSignature(jobs);
             if (signature !== lastSavedSignature.current) {
-                AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(jobs)).catch(() => { });
                 lastSavedSignature.current = signature;
+                InteractionManager.runAfterInteractions(() => {
+                    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(jobs)).catch(() => { });
+                });
             }
         }, 800); // 800ms debounce
 

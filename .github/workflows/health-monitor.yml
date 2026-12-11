@@ -3,43 +3,53 @@ name: Health Monitor
 on:
   workflow_dispatch:  # Manual only — run from GitHub Actions tab
 
+permissions:
+  contents: read
+
 jobs:
   check-api:
     runs-on: ubuntu-24.04
     steps:
       - name: Check API health
         id: health
+        env:
+          AZURE_WEBAPP_NAME: ${{ secrets.AZURE_WEBAPP_NAME }}
         run: |
-          URL="https://${{ secrets.AZURE_WEBAPP_NAME }}.azurewebsites.net/health"
+          URL="https://${AZURE_WEBAPP_NAME}.azurewebsites.net/health"
           STATUS=$(curl -sS -o /tmp/health_response.txt -w "%{http_code}" --max-time 15 "$URL" || echo "000")
-          BODY=$(cat /tmp/health_response.txt 2>/dev/null || echo "no response")
-          echo "status=$STATUS" >> $GITHUB_OUTPUT
-          echo "body=$BODY" >> $GITHUB_OUTPUT
+          BODY=$(head -c 500 /tmp/health_response.txt 2>/dev/null | tr '\r\n' ' ' || echo "no response")
+          echo "status=$STATUS" >> "$GITHUB_OUTPUT"
+          echo "body=$BODY" >> "$GITHUB_OUTPUT"
           echo "HTTP $STATUS — $URL"
           echo "Response: $BODY"
-
-      - name: Fail if unhealthy
-        if: steps.health.outputs.status != '200'
-        run: |
-          echo "❌ API health check FAILED"
-          echo "Status: ${{ steps.health.outputs.status }}"
-          echo "Response: ${{ steps.health.outputs.body }}"
-          echo ""
-          echo "DR link: https://github.com/${{ github.repository }}/actions/workflows/disaster-recovery.yml"
-          exit 1
 
       - name: Notify on failure via webhook
         if: steps.health.outputs.status != '200'
         env:
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          HEALTH_STATUS: ${{ steps.health.outputs.status }}
+          AZURE_WEBAPP_NAME: ${{ secrets.AZURE_WEBAPP_NAME }}
+          REPO: ${{ github.repository }}
         run: |
-          # Skip silently if webhook URL is not configured yet
           [ -z "$ALERT_WEBHOOK_URL" ] && echo "ℹ️  ALERT_WEBHOOK_URL not set — skipping webhook." && exit 0
+          PAYLOAD=$(python3 -c 'import json, os, datetime; print(json.dumps({"text": f"🚨 *Elite App API is DOWN*\nStatus: {os.environ[\"HEALTH_STATUS\"]}\nEnvironment: {os.environ[\"AZURE_WEBAPP_NAME\"]}\nTime: {datetime.datetime.now(datetime.timezone.utc).isoformat()}\nDR: https://github.com/{os.environ[\"REPO\"]}/actions/workflows/disaster-recovery.yml"}))')
           curl -s -X POST "$ALERT_WEBHOOK_URL" \
             -H "Content-Type: application/json" \
-            -d '{
-              "text": "🚨 *Elite App API is DOWN*\nStatus: ${{ steps.health.outputs.status }}\nEnvironment: ${{ secrets.AZURE_WEBAPP_NAME }}\nTime: '"$(date -u)"'\nDR: https://github.com/${{ github.repository }}/actions/workflows/disaster-recovery.yml"
-            }' || true
+            --data "$PAYLOAD" || true
+
+      - name: Fail if unhealthy
+        if: steps.health.outputs.status != '200'
+        env:
+          HEALTH_STATUS: ${{ steps.health.outputs.status }}
+          HEALTH_BODY: ${{ steps.health.outputs.body }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "❌ API health check FAILED"
+          echo "Status: $HEALTH_STATUS"
+          echo "Response: $HEALTH_BODY"
+          echo ""
+          echo "DR link: https://github.com/${REPO}/actions/workflows/disaster-recovery.yml"
+          exit 1
 
       - name: Report healthy
         if: steps.health.outputs.status == '200'

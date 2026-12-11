@@ -40,6 +40,10 @@ public class AppDbContext : DbContext
 
         // Job query patterns
         modelBuilder.Entity<Job>()
+            .Property<uint>("xmin")
+            .IsRowVersion();
+
+        modelBuilder.Entity<Job>()
             .HasIndex(j => new { j.CustomerId, j.CreatedAt });
 
         modelBuilder.Entity<Job>()
@@ -48,12 +52,21 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<Job>()
             .HasIndex(j => new { j.Status, j.AssignedAt });
 
+        modelBuilder.Entity<Job>()
+            .HasIndex(j => new { j.ParentJobId, j.CreatedAt });
+
         // Messaging query patterns
         modelBuilder.Entity<Message>()
             .HasIndex(m => new { m.ReceiverId, m.IsRead, m.Timestamp });
 
         modelBuilder.Entity<Message>()
             .HasIndex(m => new { m.SenderId, m.ReceiverId, m.Timestamp });
+
+        modelBuilder.Entity<Message>()
+            .HasIndex(m => new { m.ReceiverId, m.Timestamp });
+
+        modelBuilder.Entity<Message>()
+            .HasIndex(m => new { m.SenderId, m.Timestamp });
 
         modelBuilder.Entity<AdminInvite>()
             .HasIndex(i => i.TokenHash)
@@ -63,6 +76,10 @@ public class AppDbContext : DbContext
             .HasIndex(i => i.Email);
 
         // One Stripe PaymentIntent maps to exactly one Payment row — webhook idempotency relies on this.
+        modelBuilder.Entity<Payment>()
+            .Property<uint>("xmin")
+            .IsRowVersion();
+
         modelBuilder.Entity<Payment>()
             .HasIndex(p => p.StripePaymentIntentId)
             .IsUnique();

@@ -1,15 +1,13 @@
 import * as React from 'react';
 import { useState, useCallback } from 'react';
 import { View, StyleSheet, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
-import { TextInput, Button, Text, Card, Snackbar, Menu } from 'react-native-paper';
+import { TextInput, Button, Text, Card, Snackbar } from 'react-native-paper';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList, UserRole } from '../types/types';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AppLogo from '../components/AppLogo';
 import { authService, toApiRole } from '../services/authService';
-
-const ROLES: UserRole[] = [UserRole.ADMIN, UserRole.VENDOR, UserRole.CUSTOMER];
 
 type Nav = StackNavigationProp<RootStackParamList, 'ForgotPassword'>;
 type R = RouteProp<RootStackParamList, 'ForgotPassword'>;
@@ -18,10 +16,9 @@ const ForgotPasswordScreen: React.FC = () => {
     const navigation = useNavigation<Nav>();
     const route = useRoute<R>();
     const [email, setEmail] = useState(route.params?.initialEmail ?? '');
-    const [selectedRole, setSelectedRole] = useState<UserRole>(
+    const [selectedRole] = useState<UserRole>(
         route.params?.initialRole ?? UserRole.CUSTOMER,
     );
-    const [showRoleMenu, setShowRoleMenu] = useState(false);
     const [deliveryMethod, setDeliveryMethod] = useState<'Email' | 'Phone'>('Email');
     const [phone, setPhone] = useState('');
     const [code, setCode] = useState('');

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Linking, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, Linking, ScrollView, StyleSheet, View } from 'react-native';
 import { Text, IconButton, Surface, Button, List } from 'react-native-paper';
 import { useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -45,7 +45,12 @@ const ContactSupportScreen: React.FC = () => {
                         <Button
                             mode="contained"
                             icon="phone"
-                            onPress={() => void Linking.openURL(`tel:${CONTACT_PHONE}`)}
+                            onPress={() => {
+                                const url = `tel:${CONTACT_PHONE}`;
+                                Linking.canOpenURL(url)
+                                    .then(ok => (ok ? Linking.openURL(url) : Alert.alert('Unavailable', 'Calling is not supported on this device.')))
+                                    .catch(() => Alert.alert('Unavailable', 'Could not open the phone app.'));
+                            }}
                             style={[styles.phoneBtn, { marginRight: 8 }]}
                         >
                             {CONTACT_PHONE_DISPLAY}
@@ -53,7 +58,12 @@ const ContactSupportScreen: React.FC = () => {
                         <Button
                             mode="outlined"
                             icon="message-text"
-                            onPress={() => void Linking.openURL(`sms:${CONTACT_PHONE}`)}
+                            onPress={() => {
+                                const url = `sms:${CONTACT_PHONE}`;
+                                Linking.canOpenURL(url)
+                                    .then(ok => (ok ? Linking.openURL(url) : Alert.alert('Unavailable', 'Text messaging is not supported on this device.')))
+                                    .catch(() => Alert.alert('Unavailable', 'Could not open the messages app.'));
+                            }}
                             style={styles.phoneBtn}
                         >
                             Text us

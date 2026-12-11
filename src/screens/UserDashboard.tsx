@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useState, useCallback, useMemo } from 'react';
-import { View, StyleSheet, RefreshControl, ScrollView, useWindowDimensions } from 'react-native';
+import { View, StyleSheet, RefreshControl, ScrollView } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
 
 const FlashListCompat = FlashList as any;
@@ -28,7 +28,6 @@ import JobFormModal, { JobFormInitialValues } from './JobFormModal';
 type NavigationProp = StackNavigationProp<RootStackParamList>;
 
 const UserDashboard: React.FC = () => {
-    const { width: windowWidth } = useWindowDimensions();
     const reducedMotion = useReducedMotion();
     const { user, logout } = useAuth();
     const { jobs, addJob, updateJob, getJobById, refreshJobs, isLoading } = useJobs();
@@ -103,8 +102,7 @@ const UserDashboard: React.FC = () => {
         setNewJobModalVisible(false);
         setEditingJobId(null);
         setEditJobInitialValues(null);
-        await refreshJobs();
-    }, [addJob, updateJob, refreshJobs]);
+    }, [addJob, updateJob]);
 
     const handleViewDetails = useCallback((jobId: string) => {
         navigation.navigate('JobDetails', { jobId });
@@ -149,9 +147,10 @@ const UserDashboard: React.FC = () => {
             job={item}
             onViewDetails={handleViewDetails}
             onModify={handleModifyJob}
+            isAdmin={!isCustomer}
             index={index}
         />
-    ), [handleViewDetails, handleModifyJob]);
+    ), [handleViewDetails, handleModifyJob, isCustomer]);
 
     // Rendered inline (`{renderHeader()}`), not passed to FlashList, so a stable identity buys
     // nothing — and memoizing it here silently served stale stats whenever a dep was missed.
@@ -259,9 +258,9 @@ const UserDashboard: React.FC = () => {
         </View>
     );
 
-    // Memoised FlashList sub-components — stable references prevent unnecessary
-    // FlashList re-renders when unrelated state (e.g. settingsMenu) changes.
-    const ListHeader = useCallback(() => (
+    // Memoised FlashList elements — passing elements instead of callback functions
+    // prevents FlashList from remounting header/footer/empty views on prop updates.
+    const listHeaderElement = useMemo(() => (
         <View style={styles.tabHeader}>
             <MotiView
                 from={reducedMotion ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.9 }}
@@ -306,40 +305,34 @@ const UserDashboard: React.FC = () => {
                 </View>
             ) : activeJobs.length > 0 ? (
                 <View style={styles.sectionHeader}>
-                    <Text variant="titleMedium" style={styles.sectionTitle}>Ongoing Projects</Text>
-                    <Button mode="text" compact labelStyle={{ fontSize: 12 }}>View All</Button>
+                    <Text variant="titleMedium" style={styles.sectionTitle}>Ongoing Projects ({activeJobs.length})</Text>
                 </View>
             ) : null}
         </View>
     ), [isCustomer, isLoading, activeJobs.length, reducedMotion]);
 
-    const ListFooter = useCallback(() => (
+    const listFooterElement = useMemo(() => (
         recentHistoryJobs.length > 0 ? (
             <View style={styles.historySection}>
                 <View style={styles.sectionHeader}>
-                    <Text variant="titleMedium" style={styles.sectionTitle}>Recent History</Text>
-                    <Button mode="text" compact labelStyle={{ fontSize: 12 }}>Full Report</Button>
+                    <Text variant="titleMedium" style={styles.sectionTitle}>Recent History ({historyJobs.length})</Text>
                 </View>
                 {recentHistoryJobs.map(item => (
                     <JobItem key={item.id} job={item} onViewDetails={handleViewDetails} />
                 ))}
             </View>
         ) : null
-    ), [recentHistoryJobs, handleViewDetails]);
+    ), [recentHistoryJobs, historyJobs.length, handleViewDetails]);
 
-    const ListEmpty = useCallback(() => (
+    const listEmptyElement = useMemo(() => (
         <View style={styles.emptyContainer}>
             <IconButton icon="hammer-wrench" size={48} iconColor="#E2E8F0" />
             <Text variant="bodyLarge" style={styles.emptyText}>Ready to start your first project?</Text>
         </View>
     ), []);
 
-    // Stable extraData ref — an inline array literal is a new object on every render,
-    // which defeats FlashList's memoization and re-renders every row.
-    const listExtraData = useMemo(
-        () => [isLoading, activeJobs, refreshing, messageUnreadTotal, recentHistoryJobs],
-        [isLoading, activeJobs, refreshing, messageUnreadTotal, recentHistoryJobs],
-    );
+    // Keep extraData minimal — data/header/footer props already trigger their own updates.
+    const listExtraData = isLoading;
 
     const renderActiveTab = useCallback(() => (
         <View style={{ flex: 1 }}>
@@ -348,9 +341,9 @@ const UserDashboard: React.FC = () => {
                 keyExtractor={(item: Job, index: number) => item.id || `job-${index}`}
                 renderItem={renderJobItem}
                 estimatedItemSize={250}
-                ListHeaderComponent={ListHeader}
-                ListFooterComponent={ListFooter}
-                ListEmptyComponent={ListEmpty}
+                ListHeaderComponent={listHeaderElement}
+                ListFooterComponent={listFooterElement}
+                ListEmptyComponent={listEmptyElement}
                 contentContainerStyle={styles.tabContent}
                 extraData={listExtraData}
                 refreshControl={
@@ -358,7 +351,7 @@ const UserDashboard: React.FC = () => {
                 }
             />
         </View>
-    ), [isLoading, activeJobs, renderJobItem, ListHeader, ListFooter, ListEmpty, listExtraData, refreshing, onRefresh]);
+    ), [isLoading, activeJobs, renderJobItem, listHeaderElement, listFooterElement, listEmptyElement, listExtraData, refreshing, onRefresh]);
 
 
     const renderProfileTab = () => (
@@ -373,8 +366,10 @@ const UserDashboard: React.FC = () => {
                 <Text variant="bodyMedium" style={styles.profileEmail}>{user?.email}</Text>
 
                 <View style={styles.badgeRow}>
-                    <Chip compact icon="star" style={styles.badgeChip}>Elite Gold</Chip>
-                    <Chip compact icon="shield-check" style={styles.badgeChip}>Verified</Chip>
+                    <Chip compact icon="account-outline" style={styles.badgeChip}>{user?.role || 'Member'}</Chip>
+                    {user?.isPhoneVerified ? (
+                        <Chip compact icon="shield-check" style={styles.badgeChip}>Phone Verified</Chip>
+                    ) : null}
                 </View>
             </Surface>
 
@@ -417,7 +412,9 @@ const UserDashboard: React.FC = () => {
             <JobErrorBanner />
 
             <View style={{ flex: 1 }}>
-                {activeTab === 'active' && renderActiveTab()}
+                <View style={activeTab === 'active' ? { flex: 1 } : { display: 'none' }}>
+                    {renderActiveTab()}
+                </View>
                 {activeTab === 'profile' && renderProfileTab()}
             </View>
 
@@ -507,10 +504,6 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
         marginRight: 16,
-    },
-    headerLogo: {
-        width: 32,
-        height: 32,
     },
     welcomeText: {
         fontWeight: '900',
@@ -645,90 +638,9 @@ const styles = StyleSheet.create({
         borderColor: '#F1F5F9',
         marginBottom: 24,
     },
-    modalTitle: {
-        fontWeight: '900',
-        marginBottom: 20,
-        textAlign: 'center',
-    },
-    formRow: {
-        marginBottom: 24,
-    },
-    formLabel: {
-        marginBottom: 8,
-        color: '#64748B',
-    },
-    sectionLabel: {
-        marginTop: 16,
-        marginBottom: 8,
-        fontWeight: 'bold',
-        color: '#1E293B',
-    },
-    selectedServicesContainer: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: 8,
-        marginBottom: 16,
-        minHeight: 32,
-    },
-    selectedServicesHint: {
-        color: '#94A3B8',
-        marginBottom: 8,
-    },
-    selectedServiceChipText: {
-        fontSize: 12,
-        color: '#4338CA',
-    },
     snackbar: {
         borderRadius: 12,
         backgroundColor: '#1E293B',
-    },
-    photoSection: {
-        marginBottom: 24,
-    },
-    photoHeader: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: 8,
-    },
-    photoList: {
-        flexDirection: 'row',
-        marginTop: 8,
-    },
-    photoWrapper: {
-        position: 'relative',
-        marginRight: 12,
-    },
-    removePhotoBtn: {
-        position: 'absolute',
-        top: -10,
-        right: -10,
-        margin: 0,
-        backgroundColor: '#FFFFFF',
-    },
-    itemsSection: {
-        marginTop: 16,
-        marginBottom: 8,
-    },
-    itemsHeader: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: 8,
-    },
-    itemCardHeader: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: 8,
-    },
-    itemNumber: {
-        color: '#6366F1',
-        fontWeight: 'bold',
-    },
-    itemInput: {
-        backgroundColor: '#FFFFFF',
-        marginBottom: 8,
     },
 });
 

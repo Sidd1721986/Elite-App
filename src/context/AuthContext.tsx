@@ -14,10 +14,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const checkSession = useCallback(async () => {
         try {
-            // Show the cached user immediately for a fast cold start...
+            // Show the cached user immediately for a fast cold start and unblock the UI
+            // before hitting the network (prevents up to 66s spinner stall on offline/slow launches).
             const cachedUser = await authService.getCurrentUser();
             if (cachedUser) {
                 setUser(normalizeUser(cachedUser) || null);
+                setIsLoading(false);
             }
             // ...then re-validate against the server so a changed role / vendor-approval
             // status (or a token revoked server-side) takes effect on launch instead of
@@ -118,14 +120,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, []);
 
     const socialLogin = useCallback(async (provider: 'apple' | 'google', role: UserRole) => {
-        const { signInWithApple, signInWithGoogle } = require('../services/socialAuth');
-        const result = provider === 'apple'
-            ? await signInWithApple(role)
-            : await signInWithGoogle(role);
-        if (result.ok && result.user) {
-            setUser(normalizeUser(result.user) || null);
+        try {
+            const { signInWithApple, signInWithGoogle } = require('../services/socialAuth');
+            const result = provider === 'apple'
+                ? await signInWithApple(role)
+                : await signInWithGoogle(role);
+            if (result.ok && result.user) {
+                setUser(normalizeUser(result.user) || null);
+                setIsOffline(false);
+            }
+            return result;
+        } catch (error: any) {
+            return { ok: false, message: error?.message || 'Social sign-in failed' };
         }
-        return result;
     }, []);
 
     const signup = useCallback(async (

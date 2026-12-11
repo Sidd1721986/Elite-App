@@ -65,7 +65,7 @@ export const JobAttachmentsSection: React.FC<JobAttachmentsSectionProps> = React
                         >
                             <Menu.Item leadingIcon="camera" onPress={() => onPhotoUpload('camera')} title="Take Photo" />
                             <Menu.Item leadingIcon="image" onPress={() => onPhotoUpload('library')} title="Gallery" />
-                            <Menu.Item leadingIcon="link" onPress={() => setShowPhotoInput(true)} title="Paste Link" />
+                            <Menu.Item leadingIcon="link" onPress={() => { setShowAddPhotoMenu(false); setShowPhotoInput(true); }} title="Paste Link" />
                         </Menu>
                     )}
                 </View>

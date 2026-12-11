@@ -1,5 +1,5 @@
-import React, { useState, useCallback, useEffect } from 'react';
-import { View, StyleSheet, ScrollView, KeyboardAvoidingView, Platform, Alert, TouchableOpacity, Linking } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { View, StyleSheet, ScrollView, KeyboardAvoidingView, Platform, Alert, TouchableOpacity } from 'react-native';
 import {
     Text,
     TextInput,
@@ -9,7 +9,6 @@ import {
     IconButton,
     Portal,
     Dialog,
-    ActivityIndicator,
     Snackbar,
     Divider,
     Chip,
@@ -99,7 +98,7 @@ const ProfileScreen: React.FC = () => {
             const success = await requestPhoneVerification();
             if (success) {
                 setOtpDialogVisible(true);
-                setSnackbarMessage('Verification code sent (Check backend terminal for MOCK SMS)');
+                setSnackbarMessage('Verification code sent to your phone.');
                 setSnackbarVisible(true);
             } else {
                 setSnackbarMessage('Failed to send verification code');
@@ -186,7 +185,11 @@ const ProfileScreen: React.FC = () => {
                 <View style={{ width: 48 }} />
             </View>
 
-            <ScrollView contentContainerStyle={styles.scrollContent}>
+            <KeyboardAvoidingView
+                style={{ flex: 1 }}
+                behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            >
+            <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
                 <Surface style={styles.profileCard} elevation={1}>
                     <View style={styles.avatarContainer}>
                         <Avatar.Text
@@ -376,13 +379,14 @@ const ProfileScreen: React.FC = () => {
                     </Text>
                 </View>
             </ScrollView>
+            </KeyboardAvoidingView>
 
             <Portal>
                 <Dialog visible={otpDialogVisible} onDismiss={() => setOtpDialogVisible(false)}>
                     <Dialog.Title>Verify Phone</Dialog.Title>
                     <Dialog.Content>
                         <Text variant="bodyMedium" style={{ marginBottom: 16 }}>
-                            Enter the 6-digit code sent to your phone. (Check backend logs for the mock code).
+                            Enter the 6-digit code sent to your phone.
                         </Text>
                         <TextInput
                             label="Verification Code"

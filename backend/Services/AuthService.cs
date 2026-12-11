@@ -9,7 +9,6 @@ using EliteApp.API.Services.Sms;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.IdentityModel.Tokens;
-using Serilog;
 
 namespace EliteApp.API.Services;
 
@@ -75,9 +74,6 @@ public class AuthService : IAuthService
             return (null, "Email already exists");
         }
 
-        // In a real app, hash the password properly (e.g., BCrypt). 
-        // For this demo, we'll store it as is or a simple hash to match the requirement of "setup".
-        // Let's stick to simple for now but acknowledge it's not prod-ready security.
         user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(password, 12); 
         
         _context.Users.Add(user);
@@ -100,19 +96,19 @@ public class AuthService : IAuthService
         {
             if (user == null || !BCrypt.Net.BCrypt.Verify(password, user.PasswordHash))
             {
-                _logger.LogWarning("Login failed: email={Email} reason=InvalidCredentials", emailTrimmed);
+                _logger.LogWarning("Login failed: email={Email} reason=InvalidCredentials", Security.DataMasker.MaskEmail(emailTrimmed));
                 return (null, null, "Invalid credentials");
             }
 
             if (!user.IsActive)
             {
-                _logger.LogWarning("Login failed: email={Email} reason=AccountDeactivated userId={UserId}", emailTrimmed, user.Id);
+                _logger.LogWarning("Login failed: email={Email} reason=AccountDeactivated userId={UserId}", Security.DataMasker.MaskEmail(emailTrimmed), user.Id);
                 return (null, null, "Account deactivated. Please contact support.");
             }
         }
         catch (BCrypt.Net.SaltParseException ex)
         {
-            Log.Error(ex, "SaltParseException for user {Email}", email);
+            _logger.LogError(ex, "SaltParseException for user {Email}", Security.DataMasker.MaskEmail(emailTrimmed));
             return (null, null, "Invalid credentials");
         }
 
@@ -127,7 +123,7 @@ public class AuthService : IAuthService
         }
 
         var token = GenerateJwtToken(user);
-        _logger.LogInformation("Login success: email={Email} role={Role} userId={UserId}", emailTrimmed, user.Role, user.Id);
+        _logger.LogInformation("Login success: email={Email} role={Role} userId={UserId}", Security.DataMasker.MaskEmail(emailTrimmed), user.Role, user.Id);
         return (token, user, string.Empty);
     }
 
@@ -141,10 +137,8 @@ public class AuthService : IAuthService
     public async Task<(string? Token, User? User, bool PendingApproval, string Error)> SocialLoginAsync(
         Security.SocialIdentity identity, string requestedRole, string? clientName)
     {
-        // Google marks unverified emails explicitly; Apple emails are always verified.
-        // An unverified email must not be trusted as proof of account ownership.
-        if (identity.Provider == "google" && !identity.EmailVerified)
-            return (null, null, false, "Your Google account email is not verified.");
+        if (!identity.EmailVerified)
+            return (null, null, false, "Your social account email is not verified.");
 
         var email = identity.Email; // already normalized by the verifier
         var user = await _context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Email.ToLower() == email);
@@ -195,6 +189,10 @@ public class AuthService : IAuthService
 
         if (!user.IsActive)
             return (null, null, false, "Account deactivated. Please contact support.");
+
+        // Never auto-link Admin accounts through public social sign-in.
+        if (string.Equals(user.Role, UserRole.Admin.ToString(), StringComparison.OrdinalIgnoreCase))
+            return (null, null, false, "Admin accounts must sign in with email and password.");
 
         if (user.Role == UserRole.Vendor.ToString() && !user.IsApproved)
             return (null, user, true, string.Empty);
@@ -275,6 +273,7 @@ public class AuthService : IAuthService
             var wanted = PhoneNormalizer.Normalize(phone);
             var wantedRole = role.Trim();
             var sharingNumber = await _context.Users
+                .AsNoTracking()
                 .Where(u => u.PhoneNormalized == wanted)
                 .ToListAsync();
             user = sharingNumber
@@ -291,7 +290,7 @@ public class AuthService : IAuthService
                 return new ForgotPasswordRequestResult(ForgotPasswordRequestStatus.InvalidInput,
                     "Email and role are required.");
             }
-            user = await _context.Users.FirstOrDefaultAsync(u =>
+            user = await _context.Users.AsNoTracking().FirstOrDefaultAsync(u =>
                 u.Email.ToLower() == email.Trim().ToLower());
         }
 
@@ -333,7 +332,7 @@ public class AuthService : IAuthService
         {
             if (string.IsNullOrWhiteSpace(user.Phone))
             {
-                _logger.LogWarning("Password reset SMS requested for {Email} but no phone number on record.", user.Email);
+                _logger.LogWarning("Password reset SMS requested for {Email} but no phone number on record.", Security.DataMasker.MaskEmail(user.Email));
                 return new ForgotPasswordRequestResult(ForgotPasswordRequestStatus.Processed, genericOk);
             }
             var smsBody = $"Your Elite password reset code is {plaintextCode}. Valid for {expiryHours} hour(s). Do not share this code.";
@@ -344,6 +343,8 @@ public class AuthService : IAuthService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Password reset SMS failed for user {UserId}", user.Id);
+                return new ForgotPasswordRequestResult(ForgotPasswordRequestStatus.EmailDeliveryFailed,
+                    "We could not send the verification SMS right now. Please try again later.");
             }
             return new ForgotPasswordRequestResult(ForgotPasswordRequestStatus.Processed, genericOk);
         }
@@ -361,7 +362,7 @@ public class AuthService : IAuthService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Password reset email failed for {Email}", user.Email);
+                _logger.LogError(ex, "Password reset email failed for {Email}", Security.DataMasker.MaskEmail(user.Email));
                 return new ForgotPasswordRequestResult(ForgotPasswordRequestStatus.EmailDeliveryFailed,
                     "We could not send email right now. Please try again later.");
             }
@@ -474,8 +475,9 @@ public class AuthService : IAuthService
 
         entry.User.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword, 12);
         // Revokes every JWT issued before this moment (tokens live 7 days and are otherwise
-        // unaffected by a reset). Enforced in Program.cs → OnTokenValidated.
-        entry.User.PasswordChangedAt = DateTime.UtcNow;
+        // unaffected by a reset). Truncate to whole seconds so it matches JWT `iat` (Unix seconds)
+        // and does not reject a login that occurs in the same second as the reset.
+        entry.User.PasswordChangedAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()).UtcDateTime;
         entry.Used = true;
         await _context.SaveChangesAsync();
 

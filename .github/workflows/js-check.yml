@@ -9,6 +9,9 @@ name: JS Check (fast)
 on:
   workflow_dispatch:  # Manual only — run from GitHub Actions tab
 
+permissions:
+  contents: read
+
 jobs:
   js-check:
     runs-on: ubuntu-24.04
@@ -22,13 +25,15 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --legacy-peer-deps && npx patch-package
 
       - name: Generate env stub (needed for type-check)
         run: |
           mkdir -p src/config
           cat > src/config/env.ts <<EOF
           export const PRODUCTION_API_BASE_URL = 'https://placeholder.example.com';
+          export const SENTRY_DSN = '';
+          export const GOOGLE_PLACES_API_KEY = '';
           EOF
 
       - name: TypeScript type-check

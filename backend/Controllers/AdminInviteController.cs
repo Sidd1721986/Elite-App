@@ -46,6 +46,8 @@ public class AdminInviteController : ControllerBase
             return BadRequest(new { message = "Email is required." });
 
         var email = request.Email.Trim().ToLowerInvariant();
+        if (email.Length > 255 || !new System.ComponentModel.DataAnnotations.EmailAddressAttribute().IsValid(email))
+            return BadRequest(new { message = "Please enter a valid email address." });
 
         var adminId = User.FindFirst("id")?.Value;
         if (!Guid.TryParse(adminId, out var adminGuid))
@@ -56,7 +58,7 @@ public class AdminInviteController : ControllerBase
 
         // Invalidate any pending invites for this email.
         await _context.AdminInvites
-            .Where(i => i.Email.ToLower() == email && !i.Used)
+            .Where(i => i.Email == email && !i.Used)
             .ExecuteDeleteAsync();
 
         var plainToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
@@ -193,13 +195,6 @@ public class AdminInviteController : ControllerBase
 
   <p class=""note"">After installing, return to this email and tap <strong>Open in App</strong> again.</p>
 </div>
-<script>
-  // Try to open the app automatically. If it fails (app not installed),
-  // the user stays on this page and sees the download buttons.
-  setTimeout(function() {{
-    window.location.href = '{deepLink}';
-  }}, 500);
-</script>
 </body>
 </html>";
 

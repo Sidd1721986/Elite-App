@@ -55,7 +55,14 @@ const AccountDetailsScreen: React.FC = () => {
             <View style={styles.header}>
                 <IconButton
                     icon="arrow-left"
-                    onPress={() => navigation.canGoBack() ? navigation.goBack() : (navigation as any).navigate('UserDashboard')}
+                    onPress={() => {
+                        if (navigation.canGoBack()) {
+                            navigation.goBack();
+                        } else {
+                            const fallback = user.role === 'Admin' ? 'AdminDashboard' : user.role === 'Vendor' ? 'VendorDashboard' : 'UserDashboard';
+                            (navigation as any).navigate(fallback);
+                        }
+                    }}
                     containerColor="#FFFFFF"
                     iconColor="#6366F1"
                 />
@@ -209,7 +216,7 @@ const styles = StyleSheet.create({
     },
     badgeChip: {
         backgroundColor: '#1E293B',
-        height: 24,
+        minHeight: 28,
     },
     badgeText: {
         color: '#FFFFFF',
@@ -231,18 +238,6 @@ const styles = StyleSheet.create({
     },
     listSection: {
         width: '100%',
-    },
-    infoCard: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: '#EEF2FF',
-        borderRadius: 16,
-        paddingRight: 48,
-        paddingVertical: 8,
-    },
-    infoText: {
-        color: '#4F46E5',
-        lineHeight: 18,
     },
 });
 

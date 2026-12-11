@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using EliteApp.API.Services.Security;
 
 namespace EliteApp.API.Services.Email;
 
@@ -40,7 +41,7 @@ public sealed class EmailQueue : IEmailQueue
             return false;
         if (_channel.Writer.TryWrite(email))
             return true;
-        _logger.LogError("Email queue full — dropped notification to {To}: {Subject}", email.To, email.Subject);
+        _logger.LogError("Email queue full — dropped notification to {To}: {Subject}", DataMasker.MaskEmail(email.To), email.Subject);
         return false;
     }
 }
@@ -63,30 +64,64 @@ public sealed class EmailDispatchService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await foreach (var email in _queue.Reader.ReadAllAsync(stoppingToken))
+        // Cap concurrent retries so a failing email never head-of-line blocks healthy notifications.
+        using var concurrency = new SemaphoreSlim(4, 4);
+        var inFlight = new List<Task>();
+
+        try
         {
-            for (var attempt = 0; ; attempt++)
+            await foreach (var email in _queue.Reader.ReadAllAsync(stoppingToken))
             {
-                try
+                await concurrency.WaitAsync(stoppingToken);
+                var task = Task.Run(async () =>
                 {
-                    await _sender.SendAsync(email.To, email.Subject, email.PlainTextBody, email.HtmlBody, stoppingToken);
+                    try
+                    {
+                        await SendWithRetryAsync(email, stoppingToken);
+                    }
+                    finally
+                    {
+                        concurrency.Release();
+                    }
+                }, CancellationToken.None);
+                inFlight.Add(task);
+                inFlight.RemoveAll(t => t.IsCompleted);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Graceful shutdown — drain in-flight sends before disposing SemaphoreSlim.
+        }
+        finally
+        {
+            if (inFlight.Count > 0)
+                await Task.WhenAll(inFlight);
+        }
+    }
+
+    private async Task SendWithRetryAsync(OutgoingEmail email, CancellationToken stoppingToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await _sender.SendAsync(email.To, email.Subject, email.PlainTextBody, email.HtmlBody, stoppingToken);
+                break;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (attempt >= RetryDelays.Length)
+                {
+                    _logger.LogError(ex, "Notification email permanently failed to {To}: {Subject}", DataMasker.MaskEmail(email.To), email.Subject);
                     break;
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    return; // shutting down — remaining queue entries are best-effort by contract
-                }
-                catch (Exception ex)
-                {
-                    if (attempt >= RetryDelays.Length)
-                    {
-                        _logger.LogError(ex, "Notification email permanently failed to {To}: {Subject}", email.To, email.Subject);
-                        break;
-                    }
-                    _logger.LogWarning(ex, "Notification email attempt {Attempt} failed to {To}; retrying", attempt + 1, email.To);
-                    try { await Task.Delay(RetryDelays[attempt], stoppingToken); }
-                    catch (OperationCanceledException) { return; }
-                }
+                _logger.LogWarning(ex, "Notification email attempt {Attempt} failed to {To}; retrying", attempt + 1, DataMasker.MaskEmail(email.To));
+                try { await Task.Delay(RetryDelays[attempt], stoppingToken); }
+                catch (OperationCanceledException) { return; }
             }
         }
     }

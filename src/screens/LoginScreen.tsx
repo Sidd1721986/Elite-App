@@ -28,7 +28,6 @@ const LoginScreen: React.FC<Props> = ({ navigation }) => {
     const [loading, setLoading] = useState(false);
     const [snackbarVisible, setSnackbarVisible] = useState(false);
     const [snackbarMessage, setSnackbarMessage] = useState('');
-    const [showForgotPassword, setShowForgotPassword] = useState(true);
     const { login } = useAuth();
 
     useEffect(() => {
@@ -42,10 +41,6 @@ const LoginScreen: React.FC<Props> = ({ navigation }) => {
             setSelectedRole(route.params.initialRole);
         }
     }, [route.params?.passwordResetOk, route.params?.initialRole]);
-
-    useEffect(() => {
-        setShowForgotPassword(true);
-    }, []);
 
     const handleLogin = useCallback(async () => {
         if (!email || !password) {
@@ -74,9 +69,9 @@ const LoginScreen: React.FC<Props> = ({ navigation }) => {
 
     return (
         <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-            <View style={styles.decoratorCircle1} />
-            <View style={styles.decoratorCircle2} />
-            <View style={styles.decoratorCircle3} />
+            <View style={styles.decoratorCircle1} pointerEvents="none" />
+            <View style={styles.decoratorCircle2} pointerEvents="none" />
+            <View style={styles.decoratorCircle3} pointerEvents="none" />
             <KeyboardAvoidingView
                 behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
                 style={styles.container}
@@ -168,21 +163,19 @@ const LoginScreen: React.FC<Props> = ({ navigation }) => {
                                 </Button>
 
                                 <View style={styles.secondaryActions}>
-                                    {showForgotPassword ? (
-                                        <Button
-                                            mode="text"
-                                            onPress={() =>
-                                                navigation.navigate('ForgotPassword', {
-                                                    initialEmail: email,
-                                                    initialRole: selectedRole,
-                                                })
-                                            }
-                                            style={styles.forgotButton}
-                                            labelStyle={styles.forgotButtonLabel}
-                                        >
-                                            Forgot password?
-                                        </Button>
-                                    ) : null}
+                                    <Button
+                                        mode="text"
+                                        onPress={() =>
+                                            navigation.navigate('ForgotPassword', {
+                                                initialEmail: email,
+                                                initialRole: selectedRole,
+                                            })
+                                        }
+                                        style={styles.forgotButton}
+                                        labelStyle={styles.forgotButtonLabel}
+                                    >
+                                        Forgot password?
+                                    </Button>
                                 </View>
 
 
@@ -284,14 +277,6 @@ const styles = StyleSheet.create({
     brandHome: {
         color: '#1E293B', // Back to Dark Slate
     },
-    brandSubtitle: {
-        color: '#94A3B8',
-        marginTop: 8,
-        letterSpacing: 1.5,
-        fontWeight: '700',
-        opacity: 0.85,
-        fontSize: 10,
-    },
     card: {
         backgroundColor: 'rgba(255, 255, 255, 0.7)', // Brighter glassmorphism
         borderRadius: 32,
@@ -312,10 +297,6 @@ const styles = StyleSheet.create({
     input: {
         marginBottom: 16,
         backgroundColor: 'rgba(255, 255, 255, 0.5)', // Brighter blending
-    },
-    menuContent: {
-        backgroundColor: '#FFFFFF',
-        borderRadius: 16,
     },
     roleTitleContainer: {
         marginTop: 12,

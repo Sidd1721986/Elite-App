@@ -1,5 +1,4 @@
 import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
 import { appleAuth } from '@invertase/react-native-apple-authentication';
 import { SecureStorage } from './secureStorage';
@@ -66,7 +65,7 @@ async function exchangeToken(
     if (response.token && response.user) {
         await SecureStorage.setItem('auth_token', response.token);
         setApiClientAuthToken(response.token);
-        await AsyncStorage.setItem('@current_user', JSON.stringify(response.user));
+        await SecureStorage.setItem('@current_user', JSON.stringify(response.user));
         return { ok: true, user: response.user };
     }
 

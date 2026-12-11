@@ -3,17 +3,12 @@ WORKDIR /src
 
 # Copy project file first so restore is a distinct cached layer.
 # Lock file is regenerated on restore and committed after first CI run.
-COPY ["EliteApp.API.csproj", "./"]
-RUN dotnet restore "EliteApp.API.csproj"
+COPY ["EliteApp.API.csproj", "packages.lock.json", "./"]
+RUN dotnet restore "EliteApp.API.csproj" --locked-mode
 
-# Copy source and build.
+# Copy source and publish in one step (avoids redundant restore and extra build layer).
 COPY . .
-# Output must stay under bin/Release/... so `dotnet publish --no-build` can reuse it.
-RUN dotnet build "EliteApp.API.csproj" -c Release
-
-FROM build AS publish
-# --no-build: reuse the binary from the build stage above.
-RUN dotnet publish "EliteApp.API.csproj" -c Release -o /app/publish --no-build
+RUN dotnet publish "EliteApp.API.csproj" -c Release -o /app/publish --no-restore
 
 # ── Runtime image ─────────────────────────────────────────────────────────────
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
@@ -25,18 +20,19 @@ EXPOSE 5260
 RUN groupadd --system appgroup \
  && useradd --system --gid appgroup --no-create-home --shell /usr/sbin/nologin appuser
 
-COPY --from=publish /app/publish .
+# Copy read-only binaries in a single layer (--chown/--chmod avoids duplicating the publish layer).
+COPY --from=build --chown=root:appgroup --chmod=555 /app/publish .
 
-# Transfer ownership so the app can write to /app (uploads, logs if any).
-RUN chown -R appuser:appgroup /app
+RUN mkdir -p /app/wwwroot/uploads && chown -R appuser:appgroup /app/wwwroot/uploads
 
 USER appuser
 
-ENV ASPNETCORE_HTTP_PORTS=5260
+ENV ASPNETCORE_HTTP_PORTS=5260 \
+    DOTNET_GCHeapHardLimitPercent=75 \
+    DOTNET_EnableDiagnostics=0
 
-# Health check: Docker and Azure App Service use this to determine liveness.
-# /health is the existing ASP.NET Core health endpoint registered in Program.cs.
+# Health check using bash /dev/tcp (aspnet runtime image does not ship wget/curl).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD wget -qO- http://localhost:5260/health || exit 1
+  CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/5260 && printf "GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n1 <&3 | grep -q "200"' || exit 1
 
 ENTRYPOINT ["dotnet", "EliteApp.API.dll"]

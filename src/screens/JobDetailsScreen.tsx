@@ -7,8 +7,8 @@ import { jobService } from '../services/jobService';
 import { launchImageLibrary, launchCamera } from 'react-native-image-picker';
 import DocumentPicker, { types } from 'react-native-document-picker';
 import { RouteProp, useRoute, useNavigation, NavigationProp } from '@react-navigation/native';
-import { RootStackParamList, JobStatus, Urgency, User } from '../types/types';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { RootStackParamList, JobStatus } from '../types/types';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { openExternalUrl } from '../utils/openExternalUrl';
 
 import { JobHeaderCard } from './jobs/JobHeaderCard';
@@ -66,7 +66,8 @@ const getStatusStyle = (status: string) => {
 const JobDetailsScreen: React.FC = () => {
     const route = useRoute<JobDetailsRouteProp>();
     const navigation = useNavigation<NavigationProp<RootStackParamList>>();
-    const { getJobById, updateJob, assignVendor, acceptJob, completeSale, reachOut, setAppointment, completeJob, requestInvoice, uploadInvoice, sendInvoice, addJobPhotos, removeJobPhoto } = useJobs();
+    const insets = useSafeAreaInsets();
+    const { getJobById, updateJob, acceptJob, completeSale, reachOut, setAppointment, completeJob, requestInvoice, uploadInvoice, sendInvoice, addJobPhotos, removeJobPhoto } = useJobs();
     const { user } = useAuth();
     const jobId = route.params?.jobId;
 
@@ -75,7 +76,6 @@ const JobDetailsScreen: React.FC = () => {
     const [invoiceUrl, setInvoiceUrl] = React.useState('');
     const [newPhotoUrl, setNewPhotoUrl] = React.useState('');
     const [showPhotoInput, setShowPhotoInput] = React.useState(false);
-    const [isAsssignedVendorsLoading, setIsAssignedVendorsLoading] = React.useState(false);
     const [showAddPhotoMenu, setShowAddPhotoMenu] = React.useState(false);
     const [isDeletingPhoto, setIsDeletingPhoto] = React.useState<string | null>(null);
     const [isUploading, setIsUploading] = React.useState(false);
@@ -194,7 +194,7 @@ const JobDetailsScreen: React.FC = () => {
             const fetchedNotes = await jobService.getNotes(jobId);
             setNotes(Array.isArray(fetchedNotes) ? fetchedNotes : []);
         } catch (error) {
-            console.error('Error fetching notes:', error);
+            if (__DEV__) {console.error('Error fetching notes:', error);}
             setNotes([]);
         }
     }, [jobId]);
@@ -231,13 +231,17 @@ const JobDetailsScreen: React.FC = () => {
 
 
     const handleAddNote = async () => {
-        if (!noteContent.trim()) {return;}
+        if (!noteContent.trim() || isProcessing) {return;}
+        setIsProcessing(true);
         try {
-            await jobService.addNote(jobId, noteContent);
+            await jobService.addNote(jobId, noteContent.trim());
             setNoteContent('');
-            fetchNotes();
+            await fetchNotes();
         } catch (error) {
-            console.error('Error adding note:', error);
+            if (__DEV__) {console.error('Error adding note:', error);}
+            showError(error, 'Could not add note. Please try again.');
+        } finally {
+            setIsProcessing(false);
         }
     };
 
@@ -275,7 +279,7 @@ const JobDetailsScreen: React.FC = () => {
                 }
             }
         } catch (error) {
-            console.error('Photo upload failed:', error);
+            if (__DEV__) {console.error('Photo upload failed:', error);}
             showError(error, 'Could not upload the photo. Please try again.');
         } finally {
             setIsUploading(false);
@@ -289,7 +293,7 @@ const JobDetailsScreen: React.FC = () => {
         try {
             await removeJobPhoto(job.id, photoUrl);
         } catch (error) {
-            console.error('Error deleting photo:', error);
+            if (__DEV__) {console.error('Error deleting photo:', error);}
             showError(error, 'Could not delete the photo. Please try again.');
         } finally {
             setIsDeletingPhoto(null);
@@ -321,7 +325,7 @@ const JobDetailsScreen: React.FC = () => {
             if (DocumentPicker.isCancel(err)) {
                 // User cancelled
             } else {
-                console.error('Document pick error:', err);
+                if (__DEV__) {console.error('Document pick error:', err);}
                 showError(err, 'Could not upload the document. Please try again.');
             }
         } finally {
@@ -358,7 +362,7 @@ const JobDetailsScreen: React.FC = () => {
                 setUploadProgress(1);
             }
         } catch (error) {
-            console.error('Invoice image upload failed:', error);
+            if (__DEV__) {console.error('Invoice image upload failed:', error);}
             showError(error, 'Could not upload the invoice image. Please try again.');
         } finally {
             setIsUploading(false);
@@ -422,12 +426,7 @@ const JobDetailsScreen: React.FC = () => {
                         onPress={() => navigation.goBack()}
                     />
                     <Text variant="titleMedium" style={styles.headerTitle}>Order Pipeline</Text>
-                    <IconButton
-                        icon="dots-vertical"
-                        mode="contained"
-                        containerColor="#F1F5F9"
-                        size={24}
-                    />
+                    <View style={{ width: 48 }} />
                 </View>
 
                 <View style={{ paddingHorizontal: 16, marginBottom: 16 }}>
@@ -524,9 +523,14 @@ const JobDetailsScreen: React.FC = () => {
                                         <Button
                                             mode="text"
                                             onPress={async () => {
+                                                const trimmed = invoiceUrl.trim();
+                                                if (!/^https:\/\/\S+$/i.test(trimmed)) {
+                                                    Alert.alert('Invalid link', 'Please enter a valid https:// document URL.');
+                                                    return;
+                                                }
                                                 setIsProcessing(true);
                                                 try {
-                                                    await uploadInvoice(job.id, invoiceUrl);
+                                                    await uploadInvoice(job.id, trimmed);
                                                     setInvoiceUrl('');
                                                 } catch (e) { showError(e); }
                                                 finally { setIsProcessing(false); }
@@ -637,7 +641,7 @@ const JobDetailsScreen: React.FC = () => {
                                 <Surface key={child.id} style={styles.assignmentCard} elevation={1}>
                                     <View style={styles.assignmentTop}>
                                         <Text variant="labelSmall" style={styles.assignmentId}>PART #{child.jobNumber}{child.jobSuffix}</Text>
-                                        <Chip compact style={[styles.statusChip, { height: 20, backgroundColor: getStatusStyle(child.status).bg }]} textStyle={{ fontSize: 9, color: getStatusStyle(child.status).color }}>
+                                        <Chip compact style={[styles.statusChip, { minHeight: 24, backgroundColor: getStatusStyle(child.status).bg }]} textStyle={{ fontSize: 10, color: getStatusStyle(child.status).color }}>
                                             {child.status}
                                         </Chip>
                                     </View>
@@ -675,7 +679,7 @@ const JobDetailsScreen: React.FC = () => {
                                                 <View style={styles.itemTitleRow}>
                                                     <Text variant="titleSmall" style={styles.itemTitleText}>{item.title}</Text>
                                                     {item.isAssigned && (
-                                                        <Chip compact style={{ height: 20, backgroundColor: '#ECFDF5' }} textStyle={{ fontSize: 9, color: '#059669' }}>Assigned</Chip>
+                                                        <Chip compact style={{ minHeight: 24, backgroundColor: '#ECFDF5' }} textStyle={{ fontSize: 10, color: '#059669' }}>Assigned</Chip>
                                                     )}
                                                 </View>
                                                 <Text variant="bodyMedium" style={styles.itemDescriptionText}>{item.description}</Text>
@@ -765,7 +769,15 @@ const JobDetailsScreen: React.FC = () => {
                 </View>
             </ScrollView>
 
-            <View style={styles.footerActions}>
+            {(user?.role === 'Admin' ||
+                job.status === JobStatus.INVOICED ||
+                (user?.role === 'Vendor' &&
+                    (job.status === JobStatus.ASSIGNED ||
+                        job.status === JobStatus.ACCEPTED ||
+                        job.status === 'ReachedOut' ||
+                        job.status === 'ApptSet' ||
+                        job.status === JobStatus.SALE))) && (
+            <View style={[styles.footerActions, { paddingBottom: Math.max(24, insets.bottom + 12) }]}>
                 {user?.role === 'Vendor' && job.status === JobStatus.ASSIGNED && (
                     <View style={{ flexDirection: 'row', gap: 12 }}>
                         <Button
@@ -911,8 +923,7 @@ const JobDetailsScreen: React.FC = () => {
                                             try {
                                                 await completeJob(job.id, []);
                                             } catch (e) {
-                                                showError(e);
-                                                Alert.alert('Error', 'Could not mark the job complete. Please try again.');
+                                                showError(e, 'Could not mark the job complete. Please try again.');
                                             } finally {
                                                 setIsProcessing(false);
                                             }
@@ -973,13 +984,14 @@ const JobDetailsScreen: React.FC = () => {
                         mode="contained"
                         style={styles.mainActionBtn}
                         contentStyle={{ height: 56 }}
-                        buttonColor="#000"
-                        onPress={() => { }}
+                        buttonColor="#0F172A"
+                        disabled
                     >
                         Order Archived & Invoiced
                     </Button>
                 )}
             </View>
+            )}
 
             <Portal>
                 <Dialog visible={saleDialogVisible} onDismiss={() => setSaleDialogVisible(false)}>
@@ -1124,7 +1136,7 @@ const styles = StyleSheet.create({
     },
     statusChip: {
         borderRadius: 12,
-        height: 32,
+        minHeight: 32,
     },
     contentBody: {
         paddingHorizontal: 20,

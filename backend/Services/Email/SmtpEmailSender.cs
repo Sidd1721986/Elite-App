@@ -60,7 +60,7 @@ public sealed class SmtpEmailSender : IEmailSender
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "SMTP send failed to {To}", toEmail);
+            _logger.LogError(ex, "SMTP send failed to {To}", Security.DataMasker.MaskEmail(toEmail));
             throw;
         }
     }

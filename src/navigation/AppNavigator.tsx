@@ -39,7 +39,13 @@ const linking = {
                 path: 'admin-register',
                 parse: {
                     token: (token: string) => token,
-                    email: (email: string) => decodeURIComponent(email),
+                    email: (email: string) => {
+                        try {
+                            return decodeURIComponent(email);
+                        } catch {
+                            return '';
+                        }
+                    },
                 },
             },
         },
@@ -163,7 +169,6 @@ const AppNavigator: React.FC = () => {
             >
             {!user ? (
                 <Stack.Navigator
-                    detachInactiveScreens={false}
                     screenOptions={authScreenOptions}
                     initialRouteName="Landing"
                 >
@@ -181,7 +186,6 @@ const AppNavigator: React.FC = () => {
             ) : (
                 <Stack.Navigator
                     key={user.id} // VITAL: Forces reset of all navigation state on identity change
-                    detachInactiveScreens={false}
                     screenOptions={mainScreenOptions}
                     initialRouteName={mainInitialRoute(user, customerRole)}
                 >

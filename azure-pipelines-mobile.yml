@@ -65,14 +65,14 @@ stages:
             inputs:
               versionSpec: 20.x
           - task: Cache@2
-            displayName: Cache node_modules
+            displayName: Cache npm cache
             inputs:
               key: 'npm | "$(Agent.OS)" | package-lock.json'
               restoreKeys: |
                 npm | "$(Agent.OS)"
-              path: node_modules
-          - script: npm ci --ignore-scripts --legacy-peer-deps
-            displayName: npm ci
+              path: $(HOME)/.npm
+          - script: npm ci --ignore-scripts --legacy-peer-deps && npx patch-package
+            displayName: npm ci & patch-package
           - script: npm run lint
             displayName: eslint
           - script: npm test -- --passWithNoTests
@@ -95,14 +95,14 @@ stages:
             inputs:
               versionSpec: 20.x
           - task: Cache@2
-            displayName: Cache node_modules
+            displayName: Cache npm cache
             inputs:
               key: 'npm | "$(Agent.OS)" | package-lock.json'
               restoreKeys: |
                 npm | "$(Agent.OS)"
-              path: node_modules
-          - script: npm ci --ignore-scripts --legacy-peer-deps
-            displayName: npm ci
+              path: $(HOME)/.npm
+          - script: npm ci --ignore-scripts --legacy-peer-deps && npx patch-package
+            displayName: npm ci & patch-package
           - script: |
               printf 'export const PRODUCTION_API_BASE_URL = "%s";\n' "$(PROD_API_URL)" > src/config/env.ts
               printf 'export const GOOGLE_PLACES_API_KEY = "%s";\n' "$(GOOGLE_PLACES_API_KEY)" >> src/config/env.ts
@@ -229,14 +229,14 @@ stages:
             inputs:
               versionSpec: 20.x
           - task: Cache@2
-            displayName: Cache node_modules
+            displayName: Cache npm cache
             inputs:
               key: 'npm | "$(Agent.OS)" | package-lock.json'
               restoreKeys: |
                 npm | "$(Agent.OS)"
-              path: node_modules
-          - script: npm ci --ignore-scripts --legacy-peer-deps
-            displayName: npm ci
+              path: $(HOME)/.npm
+          - script: npm ci --ignore-scripts --legacy-peer-deps && npx patch-package
+            displayName: npm ci & patch-package
           - script: |
               printf 'export const PRODUCTION_API_BASE_URL = "%s";\n' "$(PROD_API_URL)" > src/config/env.ts
               printf 'export const GOOGLE_PLACES_API_KEY = "%s";\n' "$(GOOGLE_PLACES_API_KEY)" >> src/config/env.ts
@@ -254,9 +254,16 @@ stages:
               ANDROID_KEYSTORE_PASSWORD: $(ANDROID_KEYSTORE_PASSWORD)
               ANDROID_KEY_ALIAS: $(ANDROID_KEY_ALIAS)
               ANDROID_KEY_PASSWORD: $(ANDROID_KEY_PASSWORD)
+          - task: Cache@2
+            displayName: Cache Gradle dependencies
+            inputs:
+              key: 'gradle | "$(Agent.OS)" | android/build.gradle | android/app/build.gradle | android/gradle/wrapper/gradle-wrapper.properties'
+              restoreKeys: |
+                gradle | "$(Agent.OS)"
+              path: $(HOME)/.gradle/caches
           - script: chmod +x android/gradlew
             displayName: chmod gradlew
-          - script: cd android && ./gradlew bundleRelease --no-daemon --stacktrace --no-build-cache
+          - script: cd android && ./gradlew bundleRelease --no-daemon --stacktrace
             displayName: bundleRelease
             env:
               BUILD_BUILDID: $(Build.BuildId)
@@ -337,10 +344,12 @@ stages:
               run_robo() {
                 local ROLE="$1" SCRIPT_TMPL="$2" EMAIL="$3" PASSWORD="$4"
                 echo "=== Robo test: $ROLE login ==="
+                umask 077
                 sed \
                   -e "s|PLACEHOLDER_EMAIL|$EMAIL|g" \
                   -e "s|PLACEHOLDER_PASSWORD|$PASSWORD|g" \
                   "$SCRIPT_TMPL" > /tmp/robo-${ROLE}.json
+                trap 'rm -f /tmp/robo-*.json' EXIT
                 gcloud firebase test android run \
                   --type=robo \
                   --app="$AAB_PATH" \

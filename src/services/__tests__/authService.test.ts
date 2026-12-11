@@ -91,7 +91,7 @@ describe('authService', () => {
                 role: 'Customer',
             });
             expect(SecureStorage.setItem).toHaveBeenCalledWith('auth_token', 'fake-token');
-            expect(AsyncStorage.setItem).toHaveBeenCalledWith('@current_user', JSON.stringify(mockUser));
+            expect(SecureStorage.setItem).toHaveBeenCalledWith('@current_user', JSON.stringify(mockUser));
             expect(result).toEqual(mockUser);
         });
 
@@ -107,14 +107,14 @@ describe('authService', () => {
         it('should clear stored token and user', async () => {
             await authService.logout();
             expect(SecureStorage.removeItem).toHaveBeenCalledWith('auth_token');
-            expect(AsyncStorage.removeItem).toHaveBeenCalledWith('@current_user');
+            expect(SecureStorage.removeItem).toHaveBeenCalledWith('@current_user');
         });
     });
 
     describe('getCurrentUser', () => {
-        it('should return parsed user from AsyncStorage', async () => {
+        it('should return parsed user from SecureStorage', async () => {
             const mockUser = { id: '1', name: 'Test User', email: 'test@example.com', role: UserRole.CUSTOMER };
-            (AsyncStorage.getItem as jest.Mock).mockResolvedValueOnce(JSON.stringify(mockUser));
+            (SecureStorage.getItem as jest.Mock).mockResolvedValueOnce(JSON.stringify(mockUser));
 
             const user = await authService.getCurrentUser();
             expect(user).toEqual(mockUser);

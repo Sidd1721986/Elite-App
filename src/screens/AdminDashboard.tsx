@@ -87,7 +87,11 @@ const AdminDashboard: React.FC = () => {
             setConversations(sorted);
             await refreshJobs();
         } catch (error) {
-            console.error('Error fetching data:', error);
+            if (__DEV__) { console.error('Error fetching data:', error); }
+            if (isMountedRef.current) {
+                setSnackbarMessage('Failed to load dashboard data. Pull to refresh.');
+                setSnackbarVisible(true);
+            }
         }
         if (isMountedRef.current) { setRefreshing(false); }
     }, [getPendingVendors, getApprovedVendors, refreshJobs]);
@@ -133,11 +137,15 @@ const AdminDashboard: React.FC = () => {
         );
     }, []);
 
+    const hasInitialFocusRef = React.useRef(false);
     useFocusEffect(
         useCallback(() => {
-            // Always fetch fresh job statuses when admin returns to this screen
-            // so vendor progress (Accepted → Reached Out → Appt Set …) is visible
-            // without requiring a manual pull-to-refresh.
+            if (!hasInitialFocusRef.current) {
+                hasInitialFocusRef.current = true;
+                return;
+            }
+            // Refetch when returning to this screen so vendor progress is visible
+            // without duplicating the initial mount fetchData() call.
             void refreshInbox();
             void refreshJobs();
         }, [refreshInbox, refreshJobs]),
@@ -224,6 +232,19 @@ const AdminDashboard: React.FC = () => {
      * This dual-source approach means the pipeline is always up-to-date regardless
      * of whether the backend sends children flat or nested.
      */
+    const childrenByParentId = useMemo(() => {
+        const map = new Map<string, Job[]>();
+        for (const j of jobsDeduped) {
+            if (j.parentJobId) {
+                const key = String(j.parentJobId);
+                const list = map.get(key);
+                if (list) { list.push(j); }
+                else { map.set(key, [j]); }
+            }
+        }
+        return map;
+    }, [jobsDeduped]);
+
     const collectActiveChildren = useCallback(
         (parentJob: Job, statusSet: Set<string>): Job[] => {
             const seen = new Set<string>();
@@ -243,17 +264,15 @@ const AdminDashboard: React.FC = () => {
                 });
             };
 
-            // Source 1 — flat list
-            jobsDeduped
-                .filter(j => j.parentJobId && String(j.parentJobId) === String(parentJob.id))
-                .forEach(add);
+            // Source 1 — pre-indexed flat list O(1) lookup
+            (childrenByParentId.get(String(parentJob.id)) || []).forEach(add);
 
             // Source 2 — nested in parent (backend embeds childJobs)
             (parentJob.childJobs || []).forEach(add);
 
             return result;
         },
-        [jobsDeduped],
+        [childrenByParentId],
     );
 
     /**
@@ -357,9 +376,6 @@ const AdminDashboard: React.FC = () => {
         }
     }, []);
 
-    // No-op kept for backward compat with any renderItem that calls it.
-    const updateSectionY = useCallback((_key: string, _y: number) => {}, []);
-
     const getTimelineBarColor = useCallback((createdAt: string): string => {
         if (!createdAt) {return '#22C55E';}
         const created = new Date(createdAt).getTime();
@@ -380,6 +396,7 @@ const AdminDashboard: React.FC = () => {
         setRefreshing(true);
         try {
             const success = await updateUserStatus(userId, approved);
+            if (!isMountedRef.current) { return; }
             if (success) {
                 setSnackbarMessage(approved ? 'Vendor approved successfully!' : 'Vendor request denied.');
                 setSnackbarVisible(true);
@@ -389,8 +406,10 @@ const AdminDashboard: React.FC = () => {
                 setSnackbarVisible(true);
             }
         } catch (error) {
-            setSnackbarMessage('An unexpected error occurred.');
-            setSnackbarVisible(true);
+            if (isMountedRef.current) {
+                setSnackbarMessage('An unexpected error occurred.');
+                setSnackbarVisible(true);
+            }
         }
         if (isMountedRef.current) { setRefreshing(false); }
     }, [updateUserStatus, fetchData]);
@@ -399,6 +418,7 @@ const AdminDashboard: React.FC = () => {
         setRefreshing(true);
         try {
             const success = await removeVendor(userId);
+            if (!isMountedRef.current) { return; }
             if (success) {
                 setSnackbarMessage('Vendor removed successfully.');
                 setSnackbarVisible(true);
@@ -408,8 +428,10 @@ const AdminDashboard: React.FC = () => {
                 setSnackbarVisible(true);
             }
         } catch (error) {
-            setSnackbarMessage('An unexpected error occurred.');
-            setSnackbarVisible(true);
+            if (isMountedRef.current) {
+                setSnackbarMessage('An unexpected error occurred.');
+                setSnackbarVisible(true);
+            }
         }
         if (isMountedRef.current) { setRefreshing(false); }
     }, [removeVendor, fetchData]);
@@ -631,30 +653,55 @@ const AdminDashboard: React.FC = () => {
     // Keep the ref in sync so scrollToSection always has the latest indices.
     listDataRef.current = listData;
 
-    const renderItem = useCallback(({ item, index }: { item: AdminDashboardDataItem, index: number }) => {
-        const wrapInMoti = (content: React.ReactNode) => (
-            <MotiView
-                from={reducedMotion ? { opacity: 1, translateY: 0 } : { opacity: 0, translateY: 10 }}
-                animate={{ opacity: 1, translateY: 0 }}
-                transition={{ type: 'timing', duration: 300, delay: reducedMotion ? 0 : index * 50 }}
-            >
-                {content}
-            </MotiView>
-        );
+    const jobsById = useMemo(() => {
+        const map = new Map<string, Job>();
+        for (const j of jobsDeduped) {
+            map.set(String(j.id), j);
+        }
+        return map;
+    }, [jobsDeduped]);
 
+    const handleSelectConversation = useCallback(
+        (userId: string, userName: string) => navigation.navigate('Chat', { otherUserId: userId, otherUserName: userName }),
+        [navigation],
+    );
+    const handleNavigateJobDetails = useCallback(
+        (id: string) => navigation.navigate('JobDetails', { jobId: id }),
+        [navigation],
+    );
+    const handleNavigateAssignVendor = useCallback(
+        (id: string) => navigation.navigate('AssignVendor', { jobId: id }),
+        [navigation],
+    );
+    const handleNavigateReassignVendor = useCallback(
+        (rootId: string) => navigation.navigate('AssignVendor', { jobId: rootId, reassignMode: true }),
+        [navigation],
+    );
+    const handleApproveVendor = useCallback((id: string) => handleApproval(id, true), [handleApproval]);
+    const handleDenyVendor = useCallback((id: string) => handleApproval(id, false), [handleApproval]);
+    const handleChatVendor = useCallback(
+        (v: User) => navigation.navigate('Chat', { otherUserId: v.id || v.email, otherUserName: v.name || 'Vendor' }),
+        [navigation],
+    );
+    const handleRemoveVendorItem = useCallback(
+        (v: User) => handleRemoveVendor(v.id || ''),
+        [handleRemoveVendor],
+    );
+
+    const renderItem = useCallback(({ item }: { item: AdminDashboardDataItem, index: number }) => {
         switch (item.type) {
             case 'section_inbox':
-                return wrapInMoti(
+                return (
                     <AdminInboxSection
                         conversations={conversations}
                         messageUnreadTotal={messageUnreadTotal}
-                        onSelectConversation={(userId, userName) => navigation.navigate('Chat', { otherUserId: userId, otherUserName: userName })}
+                        onSelectConversation={handleSelectConversation}
                         onDeleteConversation={handleDeleteConversation}
                     />
                 );
             case 'section_header':
-                return wrapInMoti(
-                    <View onLayout={(e) => updateSectionY(item.sectionKey, e.nativeEvent.layout.y)}>
+                return (
+                    <View>
                         <View style={styles.sectionHeaderBar}>
                             <Text variant="titleLarge" style={styles.sectionTitle}>{item.title}</Text>
                             <Chip style={{ backgroundColor: item.chipColor }}>{item.count} {item.chipText}</Chip>
@@ -700,46 +747,46 @@ const AdminDashboard: React.FC = () => {
                     </View>
                 );
             case 'job_request':
-                return wrapInMoti(
+                return (
                     <JobRequestCard
                         job={item.data}
-                        onPress={(id) => navigation.navigate('JobDetails', { jobId: id })}
-                        onAssign={(id) => navigation.navigate('AssignVendor', { jobId: id })}
+                        onPress={handleNavigateJobDetails}
+                        onAssign={handleNavigateAssignVendor}
                         timelineBarColor={getTimelineBarColor(item.data.createdAt)}
                     />
                 );
             case 'vendor_verification':
-                return wrapInMoti(
+                return (
                     <VendorApprovalCard
                         vendor={item.data}
-                        onApprove={(id) => handleApproval(id, true)}
-                        onDeny={(id) => handleApproval(id, false)}
-                        onChat={(v) => navigation.navigate('Chat', { otherUserId: v.id || v.email, otherUserName: v.name || 'Vendor' })}
+                        onApprove={handleApproveVendor}
+                        onDeny={handleDenyVendor}
+                        onChat={handleChatVendor}
                     />
                 );
             case 'active_project':
-                return wrapInMoti(
+                return (
                     <ActiveProjectCard
                         job={item.data}
-                        allJobs={jobsDeduped}
-                        onPress={(id) => navigation.navigate('JobDetails', { jobId: id })}
-                        onReassign={(rootId) => navigation.navigate('AssignVendor', { jobId: rootId, reassignMode: true })}
+                        parentJob={item.data.parentJobId ? jobsById.get(String(item.data.parentJobId)) ?? null : null}
+                        onPress={handleNavigateJobDetails}
+                        onReassign={handleNavigateReassignVendor}
                     />
                 );
             case 'verified_vendor':
-                return wrapInMoti(
+                return (
                     <VerifiedVendorCard
                         vendor={item.data}
-                        onChat={(v) => navigation.navigate('Chat', { otherUserId: v.id || v.email, otherUserName: v.name || 'Vendor' })}
-                        onRemoveVendor={(v) => handleRemoveVendor(v.id || '')}
-                        onDeleteVendorPermanently={(v) => handleRemoveVendor(v.id || '')}
+                        onChat={handleChatVendor}
+                        onRemoveVendor={handleRemoveVendorItem}
+                        onDeleteVendorPermanently={handleRemoveVendorItem}
                     />
                 );
             case 'completed_job':
-                return wrapInMoti(
+                return (
                     <CompletedJobCard
                         job={item.data}
-                        onPress={(id) => navigation.navigate('JobDetails', { jobId: id })}
+                        onPress={handleNavigateJobDetails}
                     />
                 );
             case 'show_more_requests':
@@ -765,7 +812,7 @@ const AdminDashboard: React.FC = () => {
                     </View>
                 );
             case 'empty':
-                return wrapInMoti(
+                return (
                     <View style={styles.emptyBox}>
                         <IconButton icon={item.icon} size={48} iconColor="#E2E8F0" />
                         <Text variant="bodyLarge" style={styles.emptyText}>{item.title}</Text>
@@ -774,12 +821,20 @@ const AdminDashboard: React.FC = () => {
             default:
                 return null;
         }
-    }, [navigation, getTimelineBarColor, handleApproval, handleRemoveVendor, handleDeleteConversation, updateSectionY, conversations, messageUnreadTotal, jobsDeduped, vendorSearch, setVendorSearch, filteredApprovedVendors, approvedVendors, inProgressSearch, setInProgressSearch, filteredActiveProjects, activeProjects, showAllRequests, setShowAllRequests, showAllInProgress, setShowAllInProgress, reducedMotion]);
+    }, [getTimelineBarColor, handleSelectConversation, handleNavigateJobDetails, handleNavigateAssignVendor, handleNavigateReassignVendor, handleApproveVendor, handleDenyVendor, handleChatVendor, handleRemoveVendorItem, handleDeleteConversation, conversations, messageUnreadTotal, jobsById, vendorSearch, filteredApprovedVendors.length, approvedVendors.length, inProgressSearch, filteredActiveProjects.length, activeProjects.length, showAllRequests, showAllInProgress]);
 
     const adminExtraData = React.useMemo(
-        () => [pendingVendors, approvedVendors, filteredApprovedVendors, vendorSearch, filteredActiveProjects, inProgressSearch, showAllRequests, showAllInProgress, conversations, filteredJobs, refreshing],
-        [pendingVendors, approvedVendors, filteredApprovedVendors, vendorSearch, filteredActiveProjects, inProgressSearch, showAllRequests, showAllInProgress, conversations, filteredJobs, refreshing]
+        () => [vendorSearch, inProgressSearch, conversations],
+        [vendorSearch, inProgressSearch, conversations]
     );
+
+    const keyExtractor = useCallback((item: AdminDashboardDataItem, index: number) => {
+        const dataId = 'data' in item && item.data?.id ? item.data.id : undefined;
+        const sectionKey = 'sectionKey' in item ? item.sectionKey : undefined;
+        return item.type + (dataId || sectionKey || index);
+    }, []);
+
+    const getItemType = useCallback((item: AdminDashboardDataItem) => item.type, []);
 
     return (
         <SafeAreaView style={styles.container} edges={['top']} testID="admin_dashboard_screen">
@@ -788,11 +843,8 @@ const AdminDashboard: React.FC = () => {
                 ref={scrollViewRef}
                 data={listData}
                 renderItem={renderItem}
-                keyExtractor={(item: AdminDashboardDataItem, index: number) => {
-                    const dataId = 'data' in item && item.data?.id ? item.data.id : undefined;
-                    const sectionKey = 'sectionKey' in item ? item.sectionKey : undefined;
-                    return item.type + (dataId || sectionKey || index);
-                }}
+                keyExtractor={keyExtractor}
+                getItemType={getItemType}
                 estimatedItemSize={140}
                 ListHeaderComponent={headerElement}
                 contentContainerStyle={styles.scrollContent}

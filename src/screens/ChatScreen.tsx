@@ -130,11 +130,22 @@ const ChatScreen: React.FC = () => {
     const pollFailCountRef = useRef(0);
     // Holds the active polling timeout so we can cancel it on cleanup / on success reset.
     const pollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const isMountedRef = useRef(true);
+    // Incremented on send so an in-flight poll started before a send cannot overwrite the newly sent message.
+    const sendSeqRef = useRef(0);
+
+    useEffect(() => {
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
 
     const loadMessages = useCallback(async () => {
         if (!resolvedOtherUserId) {return;}
+        const seqAtStart = sendSeqRef.current;
         try {
             const data = await messageService.getMessages(resolvedOtherUserId);
+            if (!isMountedRef.current || seqAtStart !== sendSeqRef.current) {return;}
             // Guard against a malformed-but-200 payload (proxy error page / version skew):
             // FlashList would otherwise hard-crash dereferencing item.id on a non-array.
             const next = Array.isArray(data) ? data : [];
@@ -142,18 +153,20 @@ const ChatScreen: React.FC = () => {
             // Reset backoff on success.
             pollFailCountRef.current = 0;
         } catch (error) {
-            console.error('Failed to load messages:', error);
+            if (__DEV__) {console.error('Failed to load messages:', error);}
             pollFailCountRef.current += 1;
         } finally {
-            setLoading(false);
+            if (isMountedRef.current) {setLoading(false);}
         }
     }, [resolvedOtherUserId]);
 
     useEffect(() => {
+        let cancelled = false;
         const init = async () => {
             if (otherUserId === 'admin') {
                 try {
                     const id = await messageService.getDefaultAdminId();
+                    if (cancelled) {return;}
                     if (!id) {
                         setSupportUnavailable(true);
                         setLoading(false);
@@ -161,6 +174,7 @@ const ChatScreen: React.FC = () => {
                     }
                     setResolvedOtherUserId(id);
                 } catch (error) {
+                    if (cancelled) {return;}
                     if (__DEV__) {console.error('Failed to resolve admin ID:', error);}
                     // No reachable admin — show an explicit message instead of a blank screen.
                     setSupportUnavailable(true);
@@ -169,6 +183,7 @@ const ChatScreen: React.FC = () => {
             }
         };
         init();
+        return () => { cancelled = true; };
     }, [otherUserId]);
 
     useEffect(() => {
@@ -258,6 +273,7 @@ const ChatScreen: React.FC = () => {
             const uploadResult = await jobService.uploadFile(fileToUpload);
             if (!uploadResult?.url) {throw new Error('Upload failed');}
             const newMessage = await messageService.sendImageMessage(resolvedOtherUserId, uploadResult.url);
+            sendSeqRef.current += 1;
             setMessages(prev => [...prev, newMessage]);
             scheduleScrollToBottom();
         } catch (e) {
@@ -274,6 +290,7 @@ const ChatScreen: React.FC = () => {
         setSending(true);
         try {
             const newMessage = await messageService.sendMessage(resolvedOtherUserId, inputText.trim());
+            sendSeqRef.current += 1;
             setMessages(prev => [...prev, newMessage]);
             setInputText('');
             scheduleScrollToBottom();
@@ -300,6 +317,12 @@ const ChatScreen: React.FC = () => {
             />
         );
     }, [user?.id, user?.email, otherUserName]);
+
+    const keyExtractor = useCallback((item: Message) => item.id, []);
+    const getItemType = useCallback(
+        (item: Message) => parseChatMessageContent(item.content).kind,
+        [],
+    );
 
     if (!otherUserId) {
         return (
@@ -369,30 +392,32 @@ const ChatScreen: React.FC = () => {
             </Surface>
 
             {/* Glowing Decorations (Behind) */}
-            <View style={styles.glow1} />
-            <View style={styles.glow2} />
-
-            {loading ? (
-                <View style={styles.centered}>
-                    <ActivityIndicator color={theme.colors.primary} size="large" />
-                </View>
-            ) : (
-                <View style={{ flex: 1 }}>
-                    <FlashListCompat
-                        ref={flatListRef}
-                        data={messages}
-                        renderItem={renderMessage}
-                        keyExtractor={(item: Message) => item.id}
-                        contentContainerStyle={styles.listContent}
-                        estimatedItemSize={100}
-                    />
-                </View>
-            )}
+            <View style={styles.glow1} pointerEvents="none" />
+            <View style={styles.glow2} pointerEvents="none" />
 
             <KeyboardAvoidingView
+                style={{ flex: 1 }}
                 behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
                 keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
             >
+                {loading ? (
+                    <View style={styles.centered}>
+                        <ActivityIndicator color={theme.colors.primary} size="large" />
+                    </View>
+                ) : (
+                    <View style={{ flex: 1 }}>
+                        <FlashListCompat
+                            ref={flatListRef}
+                            data={messages}
+                            renderItem={renderMessage}
+                            keyExtractor={keyExtractor}
+                            getItemType={getItemType}
+                            contentContainerStyle={styles.listContent}
+                            estimatedItemSize={100}
+                        />
+                    </View>
+                )}
+
                 <Surface style={styles.inputContainer} elevation={4}>
                     <Menu
                         visible={attachMenuVisible}
@@ -476,9 +501,6 @@ const styles = StyleSheet.create({
     headerName: {
         fontWeight: 'bold',
         color: '#1E293B',
-    },
-    headerStatus: {
-        color: '#10B981',
     },
     glow1: {
         position: 'absolute',

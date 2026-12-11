@@ -63,9 +63,11 @@ const TermsOfServiceScreen: React.FC = () => {
                     </Button>
                 </Surface>
 
-                <Text variant="labelSmall" style={styles.footerText}>
-                    Configure your production base URL in src/config/env.ts for these links to resolve.
-                </Text>
+                {__DEV__ && (
+                    <Text variant="labelSmall" style={styles.footerText}>
+                        Configure your production base URL in src/config/env.ts for these links to resolve.
+                    </Text>
+                )}
             </ScrollView>
         </SafeAreaView>
     );

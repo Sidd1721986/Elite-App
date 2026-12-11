@@ -9,7 +9,7 @@ public class TokenHasher : ITokenHasher
 
     public TokenHasher(IConfiguration configuration)
     {
-        _pepper = configuration["PasswordReset:Pepper"] ?? string.Empty;
+        _pepper = configuration["PasswordReset:Pepper"]?.Trim() ?? string.Empty;
     }
 
     public string HashWithPepper(string plaintext) => Hash(plaintext + _pepper);

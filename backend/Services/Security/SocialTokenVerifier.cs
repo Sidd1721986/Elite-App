@@ -152,17 +152,21 @@ public class SocialTokenVerifier : ISocialTokenVerifier
         }
     }
 
+    private static readonly TimeSpan ForceRefreshCooldown = TimeSpan.FromMinutes(5);
+
     private async Task<IList<SecurityKey>> GetSigningKeysAsync(string provider, string jwksUrl, bool forceRefresh)
     {
         var cache = KeyCache[provider];
-        if (!forceRefresh && cache.Keys.Count > 0 && DateTime.UtcNow - cache.FetchedAtUtc < KeyCacheTtl)
+        var age = DateTime.UtcNow - cache.FetchedAtUtc;
+        if (cache.Keys.Count > 0 && ((!forceRefresh && age < KeyCacheTtl) || (forceRefresh && age < ForceRefreshCooldown)))
             return cache.Keys;
 
         await cache.Gate.WaitAsync();
         try
         {
             // Another request may have refreshed while we waited.
-            if (!forceRefresh && cache.Keys.Count > 0 && DateTime.UtcNow - cache.FetchedAtUtc < KeyCacheTtl)
+            age = DateTime.UtcNow - cache.FetchedAtUtc;
+            if (cache.Keys.Count > 0 && ((!forceRefresh && age < KeyCacheTtl) || (forceRefresh && age < ForceRefreshCooldown)))
                 return cache.Keys;
 
             var client = _httpClientFactory.CreateClient("social-jwks");

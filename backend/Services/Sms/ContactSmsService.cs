@@ -39,7 +39,7 @@ public sealed class ContactSmsService : ISmsService
             from: new PhoneNumber(_fromPhone),
             body: message);
 
-        _logger.LogInformation("SMS sent: SID={Sid} Status={Status} To={To}", msg.Sid, msg.Status, e164);
+        _logger.LogInformation("SMS sent: SID={Sid} Status={Status} To={To}", msg.Sid, msg.Status, Security.DataMasker.MaskPhone(e164));
     }
 
     // Twilio requires E.164 (e.g. +14133448327). Numbers are stored as bare digits

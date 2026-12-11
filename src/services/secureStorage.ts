@@ -1,6 +1,7 @@
 import * as Keychain from 'react-native-keychain';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
+
+const KEYCHAIN_KEYS = new Set(['auth_token', 'jwt_token', '@current_user']);
 
 /**
  * SecureStorage provides a unified API for storing sensitive data.
@@ -19,7 +20,7 @@ export const SecureStorage = {
             }
 
             // Use Keychain for specific sensitive keys
-            if (key === 'auth_token' || key === 'jwt_token') {
+            if (KEYCHAIN_KEYS.has(key)) {
                 await Keychain.setGenericPassword(key, value, {
                     service: key,
                     accessible: Keychain.ACCESSIBLE.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
@@ -31,7 +32,7 @@ export const SecureStorage = {
             await AsyncStorage.setItem(key, value);
             return true;
         } catch (error) {
-            console.error('SecureStorage: Error setting item', error);
+            if (__DEV__) {console.error('SecureStorage: Error setting item', error);}
             return false;
         }
     },
@@ -41,7 +42,7 @@ export const SecureStorage = {
      */
     async getItem(key: string): Promise<string | null> {
         try {
-            if (key === 'auth_token' || key === 'jwt_token') {
+            if (KEYCHAIN_KEYS.has(key)) {
                 const credentials = await Keychain.getGenericPassword({ service: key });
                 if (credentials) {
                     return credentials.password;
@@ -60,7 +61,7 @@ export const SecureStorage = {
                     } catch (migrationError) {
                         // Keychain unavailable (e.g. locked device): keep the legacy copy so the
                         // session survives, and try again on the next read.
-                        console.warn(`SecureStorage: could not migrate "${key}" to Keychain`, migrationError);
+                        if (__DEV__) {console.warn(`SecureStorage: could not migrate "${key}" to Keychain`, migrationError);}
                     }
                 }
                 return legacy;
@@ -68,7 +69,7 @@ export const SecureStorage = {
 
             return await AsyncStorage.getItem(key);
         } catch (error) {
-            console.error('SecureStorage: Error getting item', error);
+            if (__DEV__) {console.error('SecureStorage: Error getting item', error);}
             return null;
         }
     },
@@ -78,13 +79,13 @@ export const SecureStorage = {
      */
     async removeItem(key: string): Promise<boolean> {
         try {
-            if (key === 'auth_token' || key === 'jwt_token') {
+            if (KEYCHAIN_KEYS.has(key)) {
                 await Keychain.resetGenericPassword({ service: key });
             }
             await AsyncStorage.removeItem(key);
             return true;
         } catch (error) {
-            console.error('SecureStorage: Error removing item', error);
+            if (__DEV__) {console.error('SecureStorage: Error removing item', error);}
             return false;
         }
     },

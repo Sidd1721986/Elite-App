@@ -52,7 +52,8 @@ function devApiBaseUrl(): string {
 
 const BASE_URL = __DEV__ ? devApiBaseUrl() : PROD_URL;
 
-// Route-aware response cache
+// Route-aware response cache (capped to avoid unbounded growth)
+const MAX_CACHE_ENTRIES = 100;
 const cache = new Map<string, { data: any, timestamp: number, ttl: number }>();
 
 /** Default cache TTLs per route category (in ms) */
@@ -94,17 +95,21 @@ const REQUEST_TIMEOUT = __DEV__ ? 30000 : 15000;
 
 let onUnauthorized: (() => void | Promise<void>) | null = null;
 let inMemoryAuthToken: string | null | undefined;
+let isHandlingUnauthorized = false;
+let authEpoch = 0;
 
 export function setApiClientOnUnauthorized(callback: () => void | Promise<void>) {
     onUnauthorized = callback;
 }
 
 export function setApiClientAuthToken(token: string | null) {
+    authEpoch += 1;
     inMemoryAuthToken = token;
 }
 
 /** Clears the cached token so the next request reloads from SecureStorage (tests, logout edge cases). */
 export function clearApiClientInMemoryToken() {
+    authEpoch += 1;
     inMemoryAuthToken = undefined;
 }
 
@@ -113,8 +118,12 @@ async function getAuthToken(): Promise<string | null> {
         return inMemoryAuthToken;
     }
 
-    inMemoryAuthToken = await SecureStorage.getItem('auth_token');
-    return inMemoryAuthToken;
+    const epochAtStart = authEpoch;
+    const stored = await SecureStorage.getItem('auth_token');
+    if (authEpoch === epochAtStart) {
+        inMemoryAuthToken = stored;
+    }
+    return stored;
 }
 
 const fetchWithTimeout = async (url: string, options: RequestInit, timeout: number): Promise<Response> => {
@@ -151,8 +160,11 @@ export const apiClient = {
         // Cache check for GET requests
         if (method === 'GET' && !bypassCache && ttl > 0) {
             const cached = cache.get(endpoint);
-            if (cached && (Date.now() - cached.timestamp < cached.ttl)) {
-                return cached.data;
+            if (cached) {
+                if (Date.now() - cached.timestamp < cached.ttl) {
+                    return cached.data;
+                }
+                cache.delete(endpoint);
             }
 
             // Deduplicate in-flight GET requests
@@ -201,11 +213,18 @@ export const apiClient = {
                     }
 
                     if (response.status === 401 && onUnauthorized) {
-                        setApiClientAuthToken(null);
-                        try {
-                            await Promise.resolve(onUnauthorized());
-                        } catch (e) {
-                            if (__DEV__) {console.error('onUnauthorized error:', e);}
+                        // Only clear session if the failing token is still the active token and no 401 handler is already running.
+                        const tokenStillActive = !token || typeof inMemoryAuthToken === 'undefined' || inMemoryAuthToken === token;
+                        if (tokenStillActive && !isHandlingUnauthorized) {
+                            isHandlingUnauthorized = true;
+                            setApiClientAuthToken(null);
+                            try {
+                                await Promise.resolve(onUnauthorized());
+                            } catch (e) {
+                                if (__DEV__) {console.error('onUnauthorized error:', e);}
+                            } finally {
+                                isHandlingUnauthorized = false;
+                            }
                         }
                     }
 
@@ -255,6 +274,12 @@ export const apiClient = {
 
                 // Cache successful GET responses when TTL > 0
                 if (method === 'GET' && ttl > 0) {
+                    if (cache.size >= MAX_CACHE_ENTRIES && !cache.has(endpoint)) {
+                        const oldestKey = cache.keys().next().value;
+                        if (oldestKey !== undefined) {
+                            cache.delete(oldestKey);
+                        }
+                    }
                     cache.set(endpoint, { data, timestamp: Date.now(), ttl });
                 }
 
@@ -355,5 +380,6 @@ export const apiClient = {
     // Manual full cache invalidation
     clearCache() {
         cache.clear();
+        pendingRequests.clear();
     },
 };

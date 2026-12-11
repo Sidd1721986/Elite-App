@@ -14,9 +14,9 @@ type R = RouteProp<RootStackParamList, 'ResetPassword'>;
 const ResetPasswordScreen: React.FC = () => {
     const navigation = useNavigation<Nav>();
     const route = useRoute<R>();
-    const { email, resetToken: initialToken, phone } = route.params;
+    const { email = '', resetToken: initialToken = '', phone = '' } = route.params ?? {};
 
-    const [token, setToken] = useState(initialToken ?? '');
+    const [token] = useState(initialToken);
     const [password, setPassword] = useState('');
     const [confirm, setConfirm] = useState('');
     const [loading, setLoading] = useState(false);

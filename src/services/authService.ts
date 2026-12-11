@@ -1,4 +1,3 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SecureStorage } from './secureStorage';
 import { User, UserRole } from '../types/types';
 import { apiClient, setApiClientAuthToken } from './apiClient';
@@ -39,10 +38,12 @@ export const authService = {
             });
             return true;
         } catch (error: any) {
-            console.error('Error signing up:', error);
+            if (__DEV__) {console.error('Error signing up:', error);}
             const msg = (error?.message || '').toString();
             if (/network request failed|failed to fetch|timed out|network error/i.test(msg)) {
-                return 'Cannot reach the API. Start the backend (cd backend && dotnet run, port 5260). On a physical phone, set DEV_API_HOST in src/config/appConfig.ts to your computer\'s Wi‑Fi IP.';
+                return __DEV__
+                    ? 'Cannot reach the API. Start the backend (cd backend && dotnet run, port 5260). On a physical phone, set DEV_API_HOST in src/config/appConfig.ts to your computer\'s Wi‑Fi IP.'
+                    : 'Unable to connect right now. Please check your internet connection and try again.';
             }
             return msg || 'Signup failed';
         }
@@ -66,13 +67,13 @@ export const authService = {
             if (token && userPayload) {
                 await SecureStorage.setItem('auth_token', token);
                 setApiClientAuthToken(token);
-                await AsyncStorage.setItem('@current_user', JSON.stringify(userPayload));
+                await SecureStorage.setItem('@current_user', JSON.stringify(userPayload));
                 return userPayload as User;
             }
 
             return null;
         } catch (error: any) {
-            console.error('Error logging in:', error);
+            if (__DEV__) {console.error('Error logging in:', error);}
             throw error; // Rethrow to let UI handle error message
         }
     },
@@ -80,10 +81,10 @@ export const authService = {
     // Get current logged in user from storage
     async getCurrentUser(): Promise<User | null> {
         try {
-            const userJson = await AsyncStorage.getItem('@current_user');
+            const userJson = await SecureStorage.getItem('@current_user');
             return userJson ? JSON.parse(userJson) : null;
         } catch (error) {
-            console.error('Error getting current user:', error);
+            if (__DEV__) {console.error('Error getting current user:', error);}
             return null;
         }
     },
@@ -100,12 +101,16 @@ export const authService = {
 
             const user = await apiClient.get<User>('/users/me', true);
             if (user) {
-                await AsyncStorage.setItem('@current_user', JSON.stringify(user));
+                await SecureStorage.setItem('@current_user', JSON.stringify(user));
                 return user;
             }
             return null;
-        } catch (error) {
-            console.error('Error fetching profile:', error);
+        } catch (error: any) {
+            if (__DEV__) {console.error('Error fetching profile:', error);}
+            const msg = (error?.message || '').toString();
+            if (/network request failed|failed to fetch|timed out|network error/i.test(msg) || error?.name === 'AbortError') {
+                throw error;
+            }
             return null;
         }
     },
@@ -114,10 +119,10 @@ export const authService = {
     async logout(): Promise<void> {
         try {
             await SecureStorage.removeItem('auth_token');
-            await AsyncStorage.removeItem('@current_user');
+            await SecureStorage.removeItem('@current_user');
             setApiClientAuthToken(null);
         } catch (error) {
-            console.error('Error logging out:', error);
+            if (__DEV__) {console.error('Error logging out:', error);}
         }
     },
 
@@ -141,7 +146,7 @@ export const authService = {
             }
             return true;
         } catch (error) {
-            console.error('Error updating user status:', error);
+            if (__DEV__) {console.error('Error updating user status:', error);}
             return false;
         }
     },
@@ -162,7 +167,7 @@ export const authService = {
             await apiClient.delete(`/users/remove-vendor/${userId}`);
             return true;
         } catch (error) {
-            console.error('Error removing vendor:', error);
+            if (__DEV__) {console.error('Error removing vendor:', error);}
             return false;
         }
     },
@@ -224,7 +229,7 @@ export const authService = {
             await apiClient.post('/users/delete-self', {});
             return true;
         } catch (error) {
-            console.error('Error deleting account:', error);
+            if (__DEV__) {console.error('Error deleting account:', error);}
             return false;
         }
     },
@@ -234,12 +239,12 @@ export const authService = {
         try {
             const updatedUser = await apiClient.put<User>('/users/profile', data);
             if (updatedUser) {
-                await AsyncStorage.setItem('@current_user', JSON.stringify(updatedUser));
+                await SecureStorage.setItem('@current_user', JSON.stringify(updatedUser));
                 return updatedUser;
             }
             return null;
         } catch (error) {
-            console.error('Error updating profile:', error);
+            if (__DEV__) {console.error('Error updating profile:', error);}
             throw error;
         }
     },
@@ -250,7 +255,7 @@ export const authService = {
             await apiClient.post('/users/request-phone-verification', {});
             return true;
         } catch (error) {
-            console.error('Error requesting phone verification:', error);
+            if (__DEV__) {console.error('Error requesting phone verification:', error);}
             return false;
         }
     },
@@ -261,7 +266,7 @@ export const authService = {
             await apiClient.post('/users/verify-phone', { code });
             return true;
         } catch (error) {
-            console.error('Error verifying phone:', error);
+            if (__DEV__) {console.error('Error verifying phone:', error);}
             return false;
         }
     },

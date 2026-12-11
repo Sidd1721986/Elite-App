@@ -1,11 +1,12 @@
 import React from 'react';
-import { View, StyleSheet, ScrollView, Alert, Linking } from 'react-native';
+import { View, StyleSheet, ScrollView, Alert, AppState } from 'react-native';
 import { Text, Button, Surface, Avatar, Divider, IconButton, Chip } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, useFocusEffect, RouteProp } from '@react-navigation/native';
 import { RootStackParamList } from '../types/types';
 import { useJobs } from '../context/JobContext';
 import { paymentService } from '../services/paymentService';
+import { openExternalUrl } from '../utils/openExternalUrl';
 
 type PaymentRouteProp = RouteProp<RootStackParamList, 'Payment'>;
 
@@ -27,10 +28,17 @@ const PaymentScreen: React.FC = () => {
     const [paying, setPaying] = React.useState(false);
 
     // When the user returns from the Stripe browser tab, pull fresh job state so a completed
-    // payment (settled by the webhook) reflects as Paid here.
+    // payment (settled by the webhook) reflects as Paid here. Listen to both focus and AppState
+    // because returning from Safari/Chrome fires AppState 'active' rather than navigation focus.
     useFocusEffect(
         React.useCallback(() => {
             void refreshJobs();
+            const sub = AppState.addEventListener('change', (next) => {
+                if (next === 'active') {
+                    void refreshJobs();
+                }
+            });
+            return () => sub.remove();
         }, [refreshJobs]),
     );
 
@@ -45,9 +53,16 @@ const PaymentScreen: React.FC = () => {
         try {
             const { url } = await paymentService.createCheckout(jobId);
             if (!url) { throw new Error('No checkout URL returned.'); }
-            const canOpen = await Linking.canOpenURL(url);
-            if (!canOpen) { throw new Error('Unable to open the payment page.'); }
-            await Linking.openURL(url);
+            let parsed: URL;
+            try {
+                parsed = new URL(url);
+            } catch {
+                throw new Error('Invalid checkout URL returned.');
+            }
+            if (parsed.protocol !== 'https:' || !parsed.hostname.endsWith('.stripe.com')) {
+                throw new Error('Untrusted checkout URL returned.');
+            }
+            await openExternalUrl(url);
         } catch (e: any) {
             Alert.alert('Payment', e?.message ?? 'Could not start checkout. Please try again.');
         } finally {
@@ -70,7 +85,7 @@ const PaymentScreen: React.FC = () => {
     }
 
     return (
-        <SafeAreaView style={styles.container} edges={['top']}>
+        <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
             <View style={styles.header}>
                 <IconButton
                     icon="chevron-left"

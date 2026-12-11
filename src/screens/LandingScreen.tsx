@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View, StyleSheet, ScrollView, Pressable, Platform } from 'react-native';
-import { Text, Surface } from 'react-native-paper';
+import { Text } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList, UserRole } from '../types/types';
@@ -79,6 +79,8 @@ const RoleButton: React.FC<RoleButtonProps> = ({ label, icon, onPress, testID })
     <Pressable
         onPress={onPress}
         testID={testID}
+        accessibilityRole="button"
+        accessibilityLabel={`Continue as ${label}`}
         style={({ pressed }) => [
             styles.roleButton,
             { opacity: pressed ? 0.7 : 1, backgroundColor: pressed ? '#EEF2FF' : '#FFFFFF' },
@@ -148,7 +150,8 @@ const styles = StyleSheet.create({
     },
     roleButton: {
         width: '100%',
-        height: 68,
+        minHeight: 68,
+        paddingVertical: 14,
         borderRadius: 16,
         borderWidth: 1.5,
         borderColor: '#E2E8F0',

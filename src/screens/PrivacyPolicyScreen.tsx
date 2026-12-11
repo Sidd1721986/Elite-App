@@ -60,10 +60,12 @@ const PrivacyPolicyScreen: React.FC = () => {
                     </Button>
                 </Surface>
 
-                <Text variant="labelSmall" style={styles.footerText}>
-                    If a link does not open, check that your production API URL is configured in
-                    src/config/env.ts (see env.example.ts).
-                </Text>
+                {__DEV__ && (
+                    <Text variant="labelSmall" style={styles.footerText}>
+                        If a link does not open, check that your production API URL is configured in
+                        src/config/env.ts (see env.example.ts).
+                    </Text>
+                )}
             </ScrollView>
         </SafeAreaView>
     );

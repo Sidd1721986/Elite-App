@@ -33,9 +33,15 @@ public sealed class TokenPurgeService : BackgroundService
             {
                 using var scope = _scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                var deleted = await db.PasswordResetTokens
-                    .Where(t => t.ExpiresAt < DateTime.UtcNow.AddDays(-7))
+                var cutoff = DateTime.UtcNow.AddDays(-7);
+                // Query both Used=true and Used=false explicitly so Postgres can use the composite (Used, ExpiresAt) index.
+                var deletedUsed = await db.PasswordResetTokens
+                    .Where(t => t.Used && t.ExpiresAt < cutoff)
                     .ExecuteDeleteAsync(stoppingToken);
+                var deletedUnused = await db.PasswordResetTokens
+                    .Where(t => !t.Used && t.ExpiresAt < cutoff)
+                    .ExecuteDeleteAsync(stoppingToken);
+                var deleted = deletedUsed + deletedUnused;
                 if (deleted > 0)
                     _logger.LogInformation("Purged {Count} expired password reset tokens.", deleted);
             }

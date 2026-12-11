@@ -11,7 +11,7 @@
 
 import React, { useState, useCallback, useEffect, memo } from 'react';
 import {
-    View, StyleSheet, ScrollView, TouchableOpacity, Alert, Platform,
+    View, StyleSheet, ScrollView, TouchableOpacity, Alert, Platform, KeyboardAvoidingView,
 } from 'react-native';
 import {
     Text, Button, Portal, Modal, TextInput,
@@ -19,7 +19,7 @@ import {
 } from 'react-native-paper';
 import FastImage from 'react-native-fast-image';
 import { launchImageLibrary, launchCamera } from 'react-native-image-picker';
-import { Urgency, Job, User } from '../types/types';
+import { Urgency, User } from '../types/types';
 import { jobService } from '../services/jobService';
 import { AVAILABLE_SERVICES } from '../config/services';
 import { formatAddress, parseAddress } from '../utils/addressUtils';
@@ -134,18 +134,22 @@ const JobFormModal: React.FC<Props> = ({
     onSubmit,
 }) => {
     // ── Form state — isolated here so keystrokes don't touch UserDashboard ──
-    const defaults = buildDefaults(user, initialValues);
+    const initialDefaultsRef = React.useRef<JobFormInitialValues | null>(null);
+    if (!initialDefaultsRef.current) {
+        initialDefaultsRef.current = buildDefaults(user, initialValues);
+    }
+    const defaults = initialDefaultsRef.current;
     // Single source of truth for the address. It holds whatever is visible in the field —
     // whether it came from a Google suggestion or was typed by hand — so a manually typed
     // address can never be silently dropped at submit time.
     const [addressText, setAddressText]     = useState(() => formatAddress(defaults));
-    const [description, setDescription]     = useState(defaults.description);
-    const [urgency, setUrgency]             = useState<Urgency>(defaults.urgency);
-    const [otherDetails, setOtherDetails]   = useState(defaults.otherDetails);
-    const [contactPhone, setContactPhone]   = useState(defaults.contactPhone);
-    const [contactEmail, setContactEmail]   = useState(defaults.contactEmail);
-    const [photos, setPhotos]               = useState<string[]>(defaults.photos);
-    const [selectedServices, setSelectedServices] = useState<string[]>(defaults.selectedServices);
+    const [description, setDescription]     = useState(() => defaults.description);
+    const [urgency, setUrgency]             = useState<Urgency>(() => defaults.urgency);
+    const [otherDetails, setOtherDetails]   = useState(() => defaults.otherDetails);
+    const [contactPhone, setContactPhone]   = useState(() => defaults.contactPhone);
+    const [contactEmail, setContactEmail]   = useState(() => defaults.contactEmail);
+    const [photos, setPhotos]               = useState<string[]>(() => defaults.photos);
+    const [selectedServices, setSelectedServices] = useState<string[]>(() => defaults.selectedServices);
 
     // Measured items: each window/door has its own size, description and photos
     const [dimItems, setDimItems] = useState<DimItem[]>(() => parseDimItems(defaults.dimensions));
@@ -184,7 +188,8 @@ const JobFormModal: React.FC<Props> = ({
     const [submitting, setSubmitting] = useState(false);
     const [error, setError]           = useState<string | null>(null);
 
-    // Re-seed form when the modal opens with new initialValues
+    // Re-seed form when the modal opens with new initialValues (keyed on user?.id so a
+    // background profile refresh doesn't wipe in-progress edits).
     useEffect(() => {
         if (!visible) {return;}
         const d = buildDefaults(user, initialValues);
@@ -198,8 +203,8 @@ const JobFormModal: React.FC<Props> = ({
         setSelectedServices(d.selectedServices);
         setDimItems(parseDimItems(d.dimensions));
         setError(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [visible]);   // intentionally only re-seed on open/close, not on every prop change
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [visible, editingJobId, initialValues, user?.id]);
 
     // Check if any selected service is for roof, windows, or doors
     const hasRoofWindowDoorSelected = selectedServices.some(service => {
@@ -207,10 +212,12 @@ const JobFormModal: React.FC<Props> = ({
         return s.includes('roof') || s.includes('window') || s.includes('door');
     });
 
-    // Auto-populate description from selected services (single effect, no chain)
+    // Auto-populate description from selected services when creating a new job (preserve custom description on edit)
     useEffect(() => {
-        setDescription(selectedServices.length > 0 ? selectedServices.join(', ') : '');
-    }, [selectedServices]);
+        if (!editingJobId) {
+            setDescription(selectedServices.length > 0 ? selectedServices.join(', ') : '');
+        }
+    }, [selectedServices, editingJobId]);
 
     // ── Photo handlers ────────────────────────────────────────────────────────
     const handlePickImage = useCallback(async () => {
@@ -276,22 +283,22 @@ const JobFormModal: React.FC<Props> = ({
         }
     }, []);
 
-    // Local picker/camera URIs (file://…) only exist on this device — they must be uploaded
-    // and swapped for server URLs before submit, or admin/vendor devices render blank images.
+    // Local picker/camera URIs (file://…) only exist on this device — upload in parallel
+    // (preserves order) so multi-photo requests don't multiply submit latency.
     const uploadLocalPhotos = useCallback(async (uris: string[]): Promise<string[]> => {
-        const out: string[] = [];
-        for (const uri of uris) {
-            if (/^https?:\/\//i.test(uri)) { out.push(uri); continue; }
-            const ext = (uri.split('.').pop() || 'jpg').toLowerCase();
-            const type =
-                ext === 'png' ? 'image/png' :
-                ext === 'webp' ? 'image/webp' :
-                ext === 'heic' || ext === 'heif' ? `image/${ext}` :
-                'image/jpeg';
-            const { url } = await jobService.uploadFile({ uri, type, name: `photo.${ext}` });
-            out.push(url);
-        }
-        return out;
+        return Promise.all(
+            uris.map(async (uri) => {
+                if (/^https?:\/\//i.test(uri)) { return uri; }
+                const ext = (uri.split('.').pop() || 'jpg').toLowerCase();
+                const type =
+                    ext === 'png' ? 'image/png' :
+                    ext === 'webp' ? 'image/webp' :
+                    ext === 'heic' || ext === 'heif' ? `image/${ext}` :
+                    'image/jpeg';
+                const { url } = await jobService.uploadFile({ uri, type, name: `photo.${ext}` });
+                return url;
+            }),
+        );
     }, []);
 
     // ── Submit ────────────────────────────────────────────────────────────────
@@ -373,6 +380,7 @@ const JobFormModal: React.FC<Props> = ({
                 onDismiss={onDismiss}
                 contentContainerStyle={styles.modalContent}
             >
+                <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
                 <Text variant="headlineSmall" style={styles.modalTitle}>
                     {editingJobId ? 'Edit Service Request' : 'Request Service'}
                 </Text>
@@ -493,16 +501,16 @@ const JobFormModal: React.FC<Props> = ({
                         </View>
                     )}
 
-                    {/* Description (auto-populated, read-only) */}
+                    {/* Description (auto-populated, editable) */}
                     <TextInput
                         label="Summary of Services Needed *"
                         value={description}
+                        onChangeText={setDescription}
                         mode="outlined"
-                        style={[styles.input, styles.readonlyInput]}
+                        style={styles.input}
                         multiline
                         numberOfLines={2}
-                        editable={false}
-                        placeholder="Select services above to populate this summary..."
+                        placeholder="Select services above or describe what you need..."
                     />
 
                     {/* Contact */}
@@ -799,6 +807,7 @@ const JobFormModal: React.FC<Props> = ({
                         Cancel
                     </Button>
                 </ScrollView>
+                </KeyboardAvoidingView>
             </Modal>
         </Portal>
     );
@@ -837,14 +846,6 @@ const styles = StyleSheet.create({
     input: {
         marginBottom: 12,
         backgroundColor: '#FFFFFF',
-    },
-    readonlyInput: {
-        backgroundColor: '#F8FAFC',
-    },
-    addressRow: {
-        flexDirection: 'row',
-        gap: 8,
-        marginBottom: 4,
     },
     chipsRow: {
         flexDirection: 'row',
@@ -939,15 +940,6 @@ const styles = StyleSheet.create({
         fontSize: 12,
         marginTop: 2,
     },
-    unitSelectorWrap: {
-        marginBottom: 12,
-    },
-    unitSelectorLabel: {
-        color: '#64748B',
-        fontWeight: 'bold',
-        marginBottom: 6,
-        letterSpacing: 0.5,
-    },
     segmentedUnitButtons: {
         backgroundColor: '#FFFFFF',
         marginBottom: 10,
@@ -976,12 +968,6 @@ const styles = StyleSheet.create({
     dimensionNotesInput: {
         backgroundColor: '#FFFFFF',
         marginBottom: 8,
-    },
-    dimensionHintText: {
-        color: '#6366F1',
-        fontSize: 12,
-        fontWeight: '500',
-        marginTop: 2,
     },
     itemCard: {
         backgroundColor: '#FFFFFF',
@@ -1030,7 +1016,7 @@ const styles = StyleSheet.create({
         marginBottom: 40,
         borderRadius: 20,
         padding: 24,
-        alignSelf: 'flex-end',
+        alignSelf: 'center',
         width: '88%',
     },
     photoPickerTitle: {

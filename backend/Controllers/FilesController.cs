@@ -113,22 +113,19 @@ public class FilesController : ControllerBase
         if (string.IsNullOrEmpty(extension) || !allowedExtensions.Contains(extension))
             return BadRequest(new { message = "File extension does not match the declared content type." });
 
-        // ── Magic-byte guard (server-side content sniffing) ─────────────────────
+        // ── Magic-byte guard + single stream open ──────────────────────────────
         // Every allowed type has a recognisable signature, so an unrecognised header is a
         // rejection rather than a pass — otherwise a renamed binary declared as HEIC slips through.
-        using (var peekStream = file.OpenReadStream())
-        {
-            var detectedMime = DetectMimeFromMagic(peekStream);
-            if (detectedMime == null || !DetectedMatchesDeclared(detectedMime, contentType))
-                return BadRequest(new { message = "File content does not match the declared type." });
-        }
+        await using var uploadStream = file.OpenReadStream();
+        var detectedMime = DetectMimeFromMagic(uploadStream);
+        if (detectedMime == null || !DetectedMatchesDeclared(detectedMime, contentType))
+            return BadRequest(new { message = "File content does not match the declared type." });
 
         // ── Persist with a random name (no user-supplied filename) ──────────────
         var safeFileName = $"{Guid.NewGuid()}{extension.ToLowerInvariant()}";
 
         try
         {
-            await using var uploadStream = file.OpenReadStream();
             await _storage.SaveAsync(safeFileName, uploadStream, contentType, HttpContext.RequestAborted);
         }
         catch (OperationCanceledException)

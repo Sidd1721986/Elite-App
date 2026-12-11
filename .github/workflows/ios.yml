@@ -11,6 +11,9 @@ name: iOS Build & TestFlight
 on:
   workflow_dispatch:  # Manual only — run from GitHub Actions tab
 
+permissions:
+  contents: read
+
 jobs:
   build-ios:
     runs-on: macos-15
@@ -24,13 +27,15 @@ jobs:
           cache: 'npm'
 
       - name: Install JS dependencies
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --legacy-peer-deps && npx patch-package
 
       - name: Generate env.ts with production API URL
         run: |
           mkdir -p src/config
           cat > src/config/env.ts <<EOF
           export const PRODUCTION_API_BASE_URL = '${{ secrets.PROD_API_URL }}';
+          export const SENTRY_DSN = '${{ secrets.SENTRY_DSN }}';
+          export const GOOGLE_PLACES_API_KEY = '${{ secrets.GOOGLE_PLACES_API_KEY }}';
           EOF
 
       - name: Cache CocoaPods
@@ -69,7 +74,11 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.${{ github.run_number }}" ios/multiuserauthapp/Info.plist
 
       - name: Archive
+        env:
+          IOS_PROVISIONING_PROFILE_SPECIFIER: ${{ secrets.IOS_PROVISIONING_PROFILE_SPECIFIER }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          set -o pipefail
           xcodebuild archive \
             -workspace ios/multiuserauthapp.xcworkspace \
             -scheme multiuserauthapp \
@@ -77,12 +86,15 @@ jobs:
             -archivePath $RUNNER_TEMP/multiuserauthapp.xcarchive \
             -destination "generic/platform=iOS" \
             CODE_SIGN_STYLE=Manual \
-            PROVISIONING_PROFILE_SPECIFIER="${{ secrets.IOS_PROVISIONING_PROFILE_SPECIFIER }}" \
-            DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" \
+            PROVISIONING_PROFILE_SPECIFIER="$IOS_PROVISIONING_PROFILE_SPECIFIER" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             | xcpretty
 
       - name: Export IPA
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          set -o pipefail
           cat > $RUNNER_TEMP/ExportOptions.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -91,7 +103,7 @@ jobs:
             <key>method</key>
             <string>app-store</string>
             <key>teamID</key>
-            <string>${{ secrets.APPLE_TEAM_ID }}</string>
+            <string>$APPLE_TEAM_ID</string>
             <key>uploadBitcode</key>
             <false/>
             <key>compileBitcode</key>

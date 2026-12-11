@@ -1,6 +1,6 @@
 {
   "name": "multiuserauthapp",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "main": "index.js",
   "scripts": {
     "prestart": "node scripts/ensure-node-version.cjs && node scripts/ensure-project-root.cjs && npm run metro:kill",
@@ -16,7 +16,7 @@
     "ios:no-packager": "node scripts/ensure-project-root.cjs && react-native run-ios --no-packager --simulator \"iPhone 17\" --port 8081",
     "android": "react-native run-android",
     "android:bundle": "node scripts/ensure-project-root.cjs && cd android && ./gradlew bundleRelease",
-    "clean": "npm run clean:metro && npm run clean:watchman",
+    "clean": "rm -rf node_modules/.cache/metro && (watchman watch-del-all 2>/dev/null || true)",
     "clean:metro": "react-native start --reset-cache --host 127.0.0.1 --port 8081",
     "clean:watchman": "watchman watch-del-all",
     "clean:ios": "cd ios && rm -rf build DerivedData && cd ..",

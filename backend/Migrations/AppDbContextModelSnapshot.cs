@@ -138,11 +138,6 @@ namespace EliteApp.API.Migrations
                     b.Property<string>("Photos")
                         .HasColumnType("text");
 
-                    b.Property<byte[]>("RowVersion")
-                        .IsConcurrencyToken()
-                        .ValueGeneratedOnAddOrUpdate()
-                        .HasColumnType("bytea");
-
                     b.Property<string>("ScopeOfWork")
                         .HasColumnType("text");
 
@@ -165,11 +160,17 @@ namespace EliteApp.API.Migrations
                     b.Property<DateTime?>("WorkStartDate")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("ParentJobId");
-
                     b.HasIndex("CustomerId", "CreatedAt");
+
+                    b.HasIndex("ParentJobId", "CreatedAt");
 
                     b.HasIndex("Status", "AssignedAt");
 
@@ -228,6 +229,10 @@ namespace EliteApp.API.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ReceiverId", "Timestamp");
+
+                    b.HasIndex("SenderId", "Timestamp");
 
                     b.HasIndex("ReceiverId", "IsRead", "Timestamp");
 
@@ -296,11 +301,6 @@ namespace EliteApp.API.Migrations
                     b.Property<DateTime?>("PaidAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<byte[]>("RowVersion")
-                        .IsConcurrencyToken()
-                        .ValueGeneratedOnAddOrUpdate()
-                        .HasColumnType("bytea");
-
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(40)
@@ -310,6 +310,12 @@ namespace EliteApp.API.Migrations
                         .IsRequired()
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
+
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
 
                     b.HasKey("Id");
 

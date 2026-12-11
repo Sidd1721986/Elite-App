@@ -2,16 +2,14 @@ import * as React from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Text, Card, Chip, ProgressBar, IconButton, Button, Surface, TouchableRipple } from 'react-native-paper';
 import FastImage from 'react-native-fast-image';
-import { MotiView } from 'moti';
-import { useReducedMotion } from 'react-native-reanimated';
 import { Job, JobStatus } from '../types/types';
-import { useAuth } from '../context/AuthContext';
 
 interface JobItemProps {
     job: Job;
     onViewDetails: (jobId: string) => void;
     onModify?: (jobId: string) => void;
-    index?: number; // Added for staggered animations
+    isAdmin?: boolean;
+    index?: number;
 }
 
 const DEFAULT_STATUS = { progress: 0.1, color: '#64748B', bgColor: '#F1F5F9' };
@@ -33,69 +31,18 @@ function getStatusInfo(status: string) {
     return STATUS_INFO_MAP[status] ?? DEFAULT_STATUS;
 }
 
-// Tracks which job cards have already played their entrance animation. FlashList recycles and
-// re-mounts rows during scrolling, so without this the fade/translate replays every time a card
-// scrolls back into view (janky). Each id animates once per signed-in session.
-const animatedJobIds = new Set<string>();
-/** Bounded so a long session can't grow the set without limit; oldest ids are evicted first. */
-const ANIMATED_IDS_LIMIT = 500;
-/** Owner of the ids above — animation state must not leak between users on a shared device. */
-let animatedIdsOwner: string | undefined;
-
-/** Drops all remembered ids when the signed-in account changes. */
-function syncAnimatedIdsOwner(ownerId: string | undefined) {
-    if (ownerId !== animatedIdsOwner) {
-        animatedJobIds.clear();
-        animatedIdsOwner = ownerId;
-    }
-}
-
-function rememberAnimatedJob(jobId: string) {
-    if (animatedJobIds.size >= ANIMATED_IDS_LIMIT) {
-        // Sets iterate in insertion order, so this is the oldest entry.
-        const oldest = animatedJobIds.values().next().value;
-        if (oldest !== undefined) {animatedJobIds.delete(oldest);}
-    }
-    animatedJobIds.add(jobId);
-}
-
-const JobItem: React.FC<JobItemProps> = ({ job, onViewDetails, onModify, index = 0 }) => {
+const JobItem: React.FC<JobItemProps> = ({ job, onViewDetails, onModify, isAdmin = false }) => {
     const { progress, color, bgColor } = getStatusInfo(job.status);
-    const reducedMotion = useReducedMotion();
     const handleViewDetails = React.useCallback(() => onViewDetails(job.id), [job.id, onViewDetails]);
     const handleModify = React.useCallback(() => onModify?.(job.id), [job.id, onModify]);
-    const { user } = useAuth();
-    const [isPressed, setIsPressed] = React.useState(false);
-
-    // Only run the entrance animation the first time this card appears for this account.
-    syncAnimatedIdsOwner(user?.id || user?.email);
-    const skipEntrance = reducedMotion || animatedJobIds.has(job.id);
-    React.useEffect(() => {
-        rememberAnimatedJob(job.id);
-    }, [job.id]);
 
     return (
-        <MotiView
-            from={skipEntrance ? {} : { opacity: 0, translateY: 20 }}
-            animate={reducedMotion ? {} : {
-                opacity: 1,
-                translateY: 0,
-                scale: isPressed ? 0.98 : 1,
-            }}
-            transition={{
-                type: 'timing',
-                duration: 400,
-                delay: skipEntrance ? 0 : index * 50, // 50ms stagger only on first appearance
-            }}
+        <TouchableRipple
+            onPress={handleViewDetails}
+            rippleColor="rgba(99, 102, 241, 0.1)"
+            borderless
+            style={{ borderRadius: 20 }}
         >
-            <TouchableRipple
-                onPress={handleViewDetails}
-                onPressIn={() => setIsPressed(true)}
-                onPressOut={() => setIsPressed(false)}
-                rippleColor="rgba(99, 102, 241, 0.1)"
-                borderless
-                style={{ borderRadius: 20 }}
-            >
                 <Card style={styles.jobCard} elevation={0}>
                     <Card.Content style={styles.content}>
                         <View style={styles.jobHeader}>
@@ -186,7 +133,7 @@ const JobItem: React.FC<JobItemProps> = ({ job, onViewDetails, onModify, index =
                             >
                                 Details
                             </Button>
-                            {onModify && job.status === JobStatus.SUBMITTED && user?.role !== 'Admin' && (
+                            {onModify && job.status === JobStatus.SUBMITTED && !isAdmin && (
                                 <Button
                                     mode="outlined"
                                     onPress={handleModify}
@@ -200,7 +147,6 @@ const JobItem: React.FC<JobItemProps> = ({ job, onViewDetails, onModify, index =
                     </Card.Content>
                 </Card>
             </TouchableRipple>
-        </MotiView>
     );
 };
 
